@@ -24,6 +24,7 @@ class MultiSOExecutor:
     def __init__(self):
         self.loaded_libs = {}  # source_file -> ctypes.CDLL
         self.function_cache = {}  # func_name -> ctypes function wrapper
+        self.storage_readers = {}  # (class, member) -> native address accessor
         self.lib_dependencies = {}  # source_file -> [dependent_source_files]
         self.lib_mtimes = {}  # source_file -> mtime when loaded
         # Keep `os.add_dll_directory()` handles alive on Windows (Python 3.8+)
@@ -821,6 +822,11 @@ class MultiSOExecutor:
         if cache_key in self.function_cache:
             return self.function_cache[cache_key]
         
+        self.load_group(source_file, so_file)
+        return self.get_function(actual_func_name, compiler, so_file, wrapper=wrapper)
+
+    def load_group(self, source_file, so_file):
+        """Materialize and load an object group for a function or data symbol."""
         # Flush pending outputs before checking files
         from .build import flush_all_pending_outputs
         flush_all_pending_outputs()
@@ -829,7 +835,7 @@ class MultiSOExecutor:
         obj_file = os.path.splitext(so_file)[0] + '.o'
 
         # Collect dependencies from persisted deps graph (source of truth)
-        dependencies = self._get_dependencies(wrapper._state.compiler, source_file, so_file)
+        dependencies = self._get_library_dependencies(source_file, so_file)
 
         # Ensure all dependencies are compiled first (all platforms).
         self._compile_dependencies_recursive(dependencies, set())
@@ -852,7 +858,7 @@ class MultiSOExecutor:
 
         if need_compile:
             if not os.path.exists(obj_file):
-                raise RuntimeError(f"Object file {obj_file} not found for {func_name}")
+                raise RuntimeError(f"Object file {obj_file} not found for {source_file}")
             # If recompiling, unload the old library first
             if so_file in self.loaded_libs:
                 del self.loaded_libs[so_file]
@@ -860,17 +866,11 @@ class MultiSOExecutor:
                 keys_to_remove = [k for k in self.function_cache.keys() if k.startswith(f"{so_file}:")]
                 for key in keys_to_remove:
                     del self.function_cache[key]
-                if hasattr(wrapper, '_native_func'):
-                    delattr(wrapper, '_native_func')
             self.compile_source_to_so(obj_file, so_file, extra_link_libraries=extra_link_libraries)
 
         # Load library with dependencies
-        self.load_library_with_dependencies(source_file, so_file, dependencies)
-        
-        # Get and cache the native function - pass wrapper for direct func_info access
-        native_func = self.get_function(actual_func_name, compiler, so_file, wrapper=wrapper)
-        return native_func
-    
+        return self.load_library_with_dependencies(source_file, so_file, dependencies)
+
     def _collect_dependent_obj_files(self, so_file: str, source_file: str, visited: Set[str]) -> List[str]:
         """
         Collect all object files that a .so depends on.
@@ -1117,24 +1117,6 @@ class MultiSOExecutor:
         if deps and deps.link_libraries:
             return list(deps.link_libraries)
         return []
-
-    def _get_dependencies(self, compiler, source_file: str, so_file: str) -> List[Tuple[str, str]]:
-        """
-        Collect dependencies for a compiled function.
-        
-        Uses the deps system if available, falls back to imported_user_functions.
-        
-        Args:
-            compiler: LLVMCompiler instance
-            source_file: Source file path
-            so_file: Shared library path
-            
-        Returns:
-            List of (dep_source_file, dep_so_file) tuples
-        """
-        # Use the unified _get_library_dependencies which handles deps system
-        return self._get_library_dependencies(source_file, so_file)
-
 
 # Guards lazy check-then-set of the active session's MultiSOExecutor.
 _executor_lock = threading.RLock()

@@ -305,9 +305,8 @@ class LLVMIRVisitor(ast.NodeVisitor):
         from ..builtin_entities import BuiltinEntity, BuiltinType, BuiltinFunction
         from ..builtin_entities.python_type import PythonType
 
-        if getattr(python_obj, '_is_extern_global', False):
-            # Extern global variable: declare the raw C symbol in the module
-            # and bind the name directly to its address (lvalue).
+        if getattr(python_obj, '_is_global_storage', False):
+            # Bind the global declaration directly to an address.
             value_ref = python_obj.lower_to_module(self, binding_name=name, node=node)
             return VariableInfo(
                 name=name,
@@ -340,7 +339,10 @@ class LLVMIRVisitor(ast.NodeVisitor):
                 pass
 
         get_value = getattr(python_obj, 'get_value', None)
-        if isinstance(python_obj, ValueRef):
+        get_module_value = getattr(python_obj, '_get_value_for_module', None)
+        if get_module_value is not None:
+            value_ref = get_module_value(self, node)
+        elif isinstance(python_obj, ValueRef):
             value_ref = python_obj
         elif callable(get_value):
             value_ref = get_value()

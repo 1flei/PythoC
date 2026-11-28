@@ -288,6 +288,16 @@ class TestPcLiteralFactory(unittest.TestCase):
         r = pc_literal._from_ctypes_result(42, None)
         self.assertEqual(r, 42)  # passthrough
 
+    def test_pending_value_uses_the_same_hash_and_keeps_its_payload(self):
+        from unittest.mock import Mock
+
+        load = Mock(return_value=i32(7))
+        snapshot = pc_literal._from_pending_value(i32, load)
+        load.assert_not_called()
+        self.assertEqual(hash(snapshot), hash(i32(7)))
+        self.assertEqual(snapshot, i32(7))
+        load.assert_called_once_with()
+
 
 class TestPcLiteralCtypesOwner(unittest.TestCase):
     """ctypes-backed pc_literal: pointer + live struct semantics."""

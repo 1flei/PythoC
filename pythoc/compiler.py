@@ -15,7 +15,7 @@ from .logger import logger
 from .source import SourceLocation
 from .config import config
 from .optimization import optimize_ir
-from .ir_helpers import initialize_storage
+from .ir_helpers import initialize_storage, render_native_module
 from .target_layout import (
     _create_target_machine,
     _target_machine_cache_key,
@@ -670,7 +670,10 @@ class LLVMCompiler:
             return self._optimized_ir
         if self.module is None:
             return ""
-        return str(self.module)
+        return self.get_unoptimized_ir()
+
+    def get_unoptimized_ir(self):
+        return render_native_module(self.module)
 
     def save_ir_to_file(self, filename: str):
         """Save the LLVM IR to a file (optimized version if available)"""
@@ -687,7 +690,7 @@ class LLVMCompiler:
         
         # Parse the module to check for errors
         try:
-            module_str = str(self.module)
+            module_str = self.get_unoptimized_ir()
             llvm_module = binding.parse_assembly(module_str)
             llvm_module.verify()
         except Exception as e:
@@ -695,7 +698,7 @@ class LLVMCompiler:
             import tempfile
             import os
             try:
-                ir_str = str(self.module)
+                ir_str = self.get_unoptimized_ir()
                 # Create temp file in system temp directory
                 fd, ir_path = tempfile.mkstemp(suffix='.ll', prefix='pythoc_error_')
                 with os.fdopen(fd, 'w') as f:
@@ -713,7 +716,7 @@ class LLVMCompiler:
             return
         try:
             self._optimized_ir = optimize_ir(
-                str(self.module), optimization_level,
+                self.get_unoptimized_ir(), optimization_level,
             )
         except Exception as e:
             raise RuntimeError(f"Optimization failed: {e}") from e

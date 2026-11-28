@@ -340,7 +340,7 @@ class ExternGlobal:
             from registered object files).
     """
 
-    _is_extern_global = True
+    _is_global_storage = True
 
     def __init__(self, pc_type, name=None, lib=None, *, weak=False, visibility=None):
         from ..ir_helpers import validate_symbol_visibility

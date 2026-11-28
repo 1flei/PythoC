@@ -30,12 +30,17 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from hashlib import sha256
 import inspect
+import os
+import sys
 from typing import Any, List, Optional, Tuple
 
 from ..logger import logger
+from ..source import SourceLocation, class_namespace_key
 
 _NO_INIT = object()
+_STORAGE_ADDRESS_PREFIX = 'pythoc_storage_address_'
 
 
 @dataclass(frozen=True)
@@ -43,7 +48,6 @@ class _StaticMember:
     """Optional native storage properties supplied by a compiler frontend."""
 
     initializer: Any = _NO_INIT
-    symbol: Optional[str] = None
     linkage: Optional[str] = None
     visibility: Optional[str] = None
     alignment: Optional[int] = None
@@ -51,66 +55,209 @@ class _StaticMember:
     used: bool = False
 
 
+@dataclass(frozen=True)
+class _StaticMemberSymbol:
+    owner: type
+    member: str
+
+    def __get__(self, instance, owner):
+        pc_type, _ = self.owner._static_members[self.member]
+        return self.snapshot(pc_type)
+
+    def snapshot(self, pc_type):
+        from ..builtin_entities.pc_literal import pc_literal
+        from ..ir_helpers import strip_qualifiers
+        from ..utils import find_caller_frame
+
+        node = logger.current_location() or SourceLocation.from_frame(
+            find_caller_frame() or sys._getframe(1))
+        pc_type = strip_qualifiers(pc_type)
+        address = _runtime_static_address(self.owner, self.member, pc_type, node,
+                                          initial=False)
+        if address is None:
+            # Before native execution, the value at access time is the
+            # initializer. Its bytes can be boxed when the result is used.
+            value = pc_literal._from_pending_value(pc_type, lambda: self.read_initial(node))
+        else:
+            value = pc_literal._from_native_storage(address, pc_type, node)
+        value._symbol_origin = self
+        return value
+
+    def read_initial(self, node):
+        from ..builtin_entities.pc_literal import pc_literal
+        from ..ir_helpers import strip_qualifiers
+
+        pc_type, _, owner = lookup_class_static(self.owner, self.member)
+        pc_type = strip_qualifiers(pc_type)
+        address = _runtime_static_address(owner, self.member, pc_type, node, initial=True)
+        return pc_literal._from_native_storage(address, pc_type, node)
+
+    def lower_initial(self, visitor, node):
+        from ..builtin_entities.pc_literal import pc_literal
+        from ..ir_helpers import strip_qualifiers
+        from ..type_descriptor import validate_static_storage
+        from ..valueref import wrap_value
+
+        pc_type, spec, owner = lookup_class_static(self.owner, self.member)
+        validate_static_storage(pc_type, node, zero_initialized=spec.initializer is _NO_INIT)
+        pc_type = strip_qualifiers(pc_type)
+        pc_literal._reject_pointer_fields(pc_type)
+        if visitor.current_group_key is not None:
+            from ..build.deps import get_dependency_tracker
+            get_dependency_tracker().record_type_layout_deps_from_globals(
+                visitor.current_group_key, {owner.__name__: owner})
+        declaration = owner._static_field_nodes.get(self.member)
+        initializer = declaration.value if declaration is not None else None
+        source = owner._static_initializer_source
+        with logger.at_node(initializer or node, source=source):
+            llvm_type = pc_type.get_llvm_type(visitor.module.context)
+            value = _native_static_initializer(visitor, self.member, pc_type, llvm_type,
+                                               spec.initializer, initializer or node)
+        return wrap_value(value, kind='value', type_hint=pc_type)
+
+
+@dataclass(frozen=True)
+class _DeferredClassMember(_StaticMemberSymbol):
+    initializer: Any
+
+    def __get__(self, instance, owner):
+        member = lookup_class_static(self.owner, self.member)
+        if member is not None:
+            return self.snapshot(member[0])
+        if self.initializer is not _NO_INIT:
+            return self.initializer
+        raise AttributeError(self.member)
+
+
+@dataclass(frozen=True)
+class _StaticDefinition:
+    node: SourceLocation
+
+
 def _member_spec(value):
     return value if isinstance(value, _StaticMember) else _StaticMember(value)
 
 
+def setup_class_static_declarations(cls, field_nodes, source, linkage):
+    cls._static_field_nodes = {stmt.target.id: stmt for stmt in field_nodes.values()}
+    cls._static_initializer_source = source
+    cls._static_linkage = linkage
+
+
 def _static_symbol(owner, member):
-    prefix = getattr(owner, '_static_member_symbol_prefix', None)
-    if prefix == '':
-        return member
-    prefix = owner.__name__ if prefix is None else prefix
+    prefix = owner.__name__
     suffix = getattr(owner, '_compile_suffix', None)
     if suffix:
         prefix += '_' + suffix
     return f'{prefix}.{member}'
 
 
-def register_static_definitions(owner, node):
-    """Register explicitly named storage as part of its source group."""
+def _static_address_symbol(owner, member):
+    source = os.path.basename(inspect.getfile(owner))
+    key = (source, _static_symbol(owner, member))
+    return _STORAGE_ADDRESS_PREFIX + sha256(repr(key).encode()).hexdigest()
+
+
+def _runtime_static_address(owner, member, pc_type, node, *, initial):
+    import ctypes
+    from ..build.output_manager import get_output_manager
+    from ..native_executor import get_multi_so_executor
+    from ..python_call import installed_storage_reader
+
+    if getattr(owner, '_static_is_decl', False):
+        from .extern import _load_lib_handle
+        library = _load_lib_handle('')
+        storage = pc_type.get_ctypes_type().in_dll(library, _static_symbol(owner, member))
+        return ctypes.addressof(storage)
+
+    executor = get_multi_so_executor()
+    key = (owner, member)
+    reader = executor.storage_readers.get(key)
+    if reader is not None:
+        return reader(initial)
+
+    symbol = _static_address_symbol(owner, member)
+    reader = installed_storage_reader(symbol)
+    if reader is None:
+        manager = get_output_manager()
+        owner_group = owner.__dict__.get('_static_storage_groups', {}).get(member)
+        group = manager.get_group(owner_group)
+        if group is None or (owner, member) not in group.get('static_members', ()):
+            group = manager.find_symbol_group(symbol, executor.loaded_libs)
+            if group is None and initial:
+                manager.flush_all()
+                group = manager.find_symbol_group(symbol, executor.loaded_libs)
+            if group is None and initial:
+                suffix = symbol.removeprefix(_STORAGE_ADDRESS_PREFIX)
+                _, spec, _ = lookup_class_static(owner, member)
+                group_key = _register_static_definition(
+                    owner, member, pc_type, spec, node, storage_suffix='storage_' + suffix)
+                group = manager.get_group(group_key)
+        if group is None:
+            return None
+        library = executor.loaded_libs.get(group['so_file'])
+        if library is None:
+            if not initial:
+                return None
+            library = executor.load_group(group['source_file'], group['so_file'])
+        reader = getattr(library, symbol)
+    reader.argtypes = [ctypes.c_uint8]
+    reader.restype = ctypes.c_void_p
+    reader = executor.storage_readers.setdefault(key, reader)
+    return reader(initial)
+
+
+def _register_static_definition(owner, member, pc_type, initializer, node, *, storage_suffix=None):
+    """Register storage that needs an owner independent of its native uses."""
     from .compile import get_compiler
     from ..build.output_manager import get_output_manager
     from ..utils import get_build_paths
 
-    if not owner._static_members and not has_deferred_storage(owner):
-        return
     filename = inspect.getfile(owner)
-    group_key = (filename, None, None, None)
-    _, ir_file, obj_file, so_file = get_build_paths(filename)
-    compiler = get_compiler(filename, {})
     manager = get_output_manager()
+    previous_group = owner.__dict__.get('_static_storage_groups', {}).get(member)
+    group = manager.get_group(previous_group)
+    key = (owner, member)
+    if group is not None and key in group.get('static_members', ()):
+        return previous_group
+    group_key = (filename, None, storage_suffix, None)
+    _, ir_file, obj_file, so_file = get_build_paths(filename, suffix=storage_suffix)
+    compiler = get_compiler(filename, {}, has_suffix=storage_suffix is not None)
     group = manager.get_or_create_group(group_key, compiler, ir_file, obj_file,
                                         so_file, filename)
-    owner._static_group_key = group_key
-    group.setdefault('static_classes', []).append((owner, node))
+    if '_static_storage_groups' not in owner.__dict__:
+        owner._static_storage_groups = {}
+    owner._static_storage_groups[member] = group_key
+    definitions = group.setdefault('static_members', {})
 
     # The object also depends on class decoration inputs, which can come from
     # a factory even when the class source file is unchanged.
-    import hashlib
     from ..build.cache import _stable_capture_repr
     from .visible import get_closure_variables
-    fields = []
-    for name, (field_type, spec) in owner._static_members.items():
+    hashes = group.setdefault('_ast_content_hashes', [])
+    if key not in definitions:
+        definitions[key] = _StaticDefinition(node)
+        spec = _member_spec(initializer)
         seed = spec.initializer
-        if inspect.isfunction(seed) and seed.__name__ == '<lambda>':
+        if seed is _NO_INIT:
+            seed = ()
+        elif inspect.isfunction(seed) and seed.__name__ == '<lambda>':
             globals_used = {name: seed.__globals__[name] for name in seed.__code__.co_names
                             if name in seed.__globals__}
             captured = globals_used | get_closure_variables(seed)
             seed = tuple((name, item) for name, value in sorted(captured.items())
                          if (item := _stable_capture_repr(value)) is not None)
-        fields.append((name, repr(field_type), spec.symbol, spec.linkage,
-                       spec.visibility, spec.alignment, spec.section, spec.used,
-                       _stable_capture_repr(seed)))
-    identity = (owner._static_member_symbol_prefix, owner._static_linkage,
-                owner._compile_suffix, fields)
-    group.setdefault('_ast_content_hashes', []).append(
-        hashlib.sha256(repr(identity).encode()).hexdigest())
+        identity = (_static_symbol(owner, member), repr(pc_type), owner._static_linkage,
+                    spec.linkage, spec.visibility, spec.alignment, spec.section,
+                    spec.used, _stable_capture_repr(seed))
+        hashes.append(sha256(repr(identity).encode()).hexdigest())
+    return group_key
 
 
 def _native_member_address(visitor, owner, name, pc_type, spec, node):
     from ..ir_helpers import declare_native_global, is_thread_local
 
-    symbol = spec.symbol if spec.symbol is not None else _static_symbol(owner, name)
+    symbol = _static_symbol(owner, name)
     module = visitor.module
     llvm_type = pc_type.get_llvm_type(module.context)
     value, _ = declare_native_global(module, llvm_type, symbol,
@@ -199,9 +346,9 @@ def _record_storage_layout(typ, seen, records):
         pending.extend(child for child, stored in children if stored)
 
 
-def emit_static_definitions(compiler, group_key, owners):
-    """Lower static definitions without introducing a native function."""
-    from ..ir_helpers import is_const, is_thread_local
+def emit_static_definitions(compiler, group_key, definitions):
+    """Lower source-owned static definitions."""
+    from ..ir_helpers import define_storage_address, is_const, is_thread_local
     from ..type_descriptor import validate_static_storage
     from ..type_graph import require_prepared_type
     from ..build.deps import get_dependency_tracker
@@ -209,25 +356,26 @@ def emit_static_definitions(compiler, group_key, owners):
     visitor = _static_initializer_visitor(compiler, group_key)
     emitted = set()
     seen_types, records = set(), {}
-    for owner, owner_node in owners:
-        require_prepared_type(owner, owner_node)
-        for name in owner._static_members:
-            declaration = owner._static_field_nodes.get(name)
-            node = declaration or owner_node
-            with logger.at_node(node, source=owner._static_initializer_source):
-                pc_type, spec, _ = lookup_class_static(owner, name)
-                linkage = spec.linkage if spec.linkage is not None else owner._static_linkage
-                zero_initialized = spec.initializer is _NO_INIT
-                validate_static_storage(pc_type, node, zero_initialized=zero_initialized)
-                _record_storage_layout(pc_type, seen_types, records)
-                if linkage == 'common' and (
-                        not zero_initialized or spec.section is not None or is_thread_local(pc_type)):
+    for (owner, name), definition in definitions.items():
+        require_prepared_type(owner, definition.node)
+        member = lookup_class_static(owner, name)
+        if member is None:
+            logger.error(f'{owner.__name__}.{name} is not a class static member',
+                         node=definition.node, exc_type=TypeError)
+        declaration = owner._static_field_nodes.get(name)
+        node = declaration or definition.node
+        with logger.at_node(node, source=owner._static_initializer_source):
+            pc_type, spec, _ = member
+            linkage = spec.linkage if spec.linkage is not None else owner._static_linkage
+            zero_initialized = spec.initializer is _NO_INIT
+            validate_static_storage(pc_type, node, zero_initialized=zero_initialized)
+            _record_storage_layout(pc_type, seen_types, records)
+            if linkage == 'common':
+                if not zero_initialized or spec.section is not None or is_thread_local(pc_type):
                     logger.error('Common storage requires a zero initializer, no section and no TLS',
                                  node=node, exc_type=ValueError)
-                value = _native_member_address(visitor, owner, name, pc_type, spec, node)
-                if value.initializer is not None:
-                    logger.error(f'Duplicate definition of static member symbol {value.name!r}',
-                                 node=node, exc_type=ValueError)
+            value = _native_member_address(visitor, owner, name, pc_type, spec, node)
+            if value.initializer is None:
                 value.linkage = '' if linkage == 'external' else linkage
                 if spec.alignment is not None:
                     value.align = spec.alignment
@@ -237,9 +385,15 @@ def emit_static_definitions(compiler, group_key, owners):
                 value.initializer = _native_static_initializer(
                     visitor, name, pc_type, value.value_type, spec.initializer, initializer or node)
                 value.global_constant = linkage != 'common' and is_const(pc_type)
+                value._pc_static_definition = definition
                 if spec.used:
                     _retain_static_definition(value)
-                emitted.add(value.name)
+            elif getattr(value, '_pc_static_definition', None) is not definition:
+                logger.error(f'Duplicate definition of static member symbol {value.name!r}',
+                             node=node, exc_type=ValueError)
+            emitted.add(value.name)
+            define_storage_address(value, _static_address_symbol(owner, name))
+
     get_dependency_tracker().record_type_layout_deps_from_globals(group_key, records)
     return emitted
 
@@ -262,7 +416,8 @@ def split_static_members(cls, parsed_field_types: List[Any], namespace=None,
     from ..ir_helpers import is_static, is_thread_local
     from ..type_resolver import TypeResolver
 
-    if '_type_declaration' not in cls.__dict__:
+    first_projection = '_type_declaration' not in cls.__dict__
+    if first_projection:
         # Source nodes preserve the original spelling. A dynamically created
         # class has no source spelling beyond the keys it was given.
         field_nodes = field_nodes or {}
@@ -276,7 +431,14 @@ def split_static_members(cls, parsed_field_types: List[Any], namespace=None,
     keep_types = []
     for fname, raw_annotation, ftype, init_value in cls._type_declaration:
         resolved = TypeResolver.resolve_type(ftype, namespace, required=False)
-        if resolved is not None and (is_static(resolved) or is_thread_local(resolved)):
+        is_static_member = resolved is not None and (is_static(resolved) or is_thread_local(resolved))
+        if first_projection:
+            python_name = class_namespace_key(cls.__name__, fname)
+            if TypeResolver.is_reference(ftype):
+                setattr(cls, python_name, _DeferredClassMember(cls, fname, init_value))
+            elif is_static_member:
+                setattr(cls, python_name, _StaticMemberSymbol(cls, fname))
+        if is_static_member:
             members[fname] = (ftype, _member_spec(init_value))
         else:
             keep_fields.append((fname, raw_annotation))
@@ -322,8 +484,12 @@ def get_or_create_static_global(visitor, decorated_cls, attr_name: str, node):
     with no initializer.
     """
     from ..valueref import wrap_value
-    from ..ir_helpers import declare_native_global, is_thread_local
+    from ..ir_helpers import declare_native_global, define_storage_address, is_thread_local
+    from ..build.output_manager import get_output_manager
 
+    if visitor.module is None:
+        logger.error('Class static storage cannot be used in compile-time evaluation',
+                     node=node, exc_type=TypeError)
     found = lookup_class_static(decorated_cls, attr_name)
     if found is None:
         logger.error(
@@ -331,8 +497,9 @@ def get_or_create_static_global(visitor, decorated_cls, attr_name: str, node):
             node=node, exc_type=AttributeError,
         )
     pc_type, spec, owner_cls = found
-    owner_group = getattr(owner_cls, '_static_group_key', None)
-    if owner_group is not None:
+    owner_group = owner_cls.__dict__.get('_static_storage_groups', {}).get(attr_name)
+    group = get_output_manager().get_group(owner_group) if owner_group is not None else None
+    if group is not None and (owner_cls, attr_name) in group.get('static_members', ()):
         if visitor.current_group_key != owner_group:
             linkage = spec.linkage if spec.linkage is not None else owner_cls._static_linkage
             if linkage == 'internal':
@@ -371,6 +538,7 @@ def get_or_create_static_global(visitor, decorated_cls, attr_name: str, node):
                                             spec.initializer, attr_name, node)
             global_var.initializer = seed
             global_var.global_constant = False
+            define_storage_address(global_var, _static_address_symbol(owner_cls, attr_name))
 
     return wrap_value(global_var, kind='address', type_hint=pc_type,
                       address=global_var)

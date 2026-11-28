@@ -1,4 +1,6 @@
 """IR generation helpers for type qualifiers (const, volatile)"""
+import copy
+from dataclasses import dataclass
 from llvmlite import ir
 from typing import Any, Optional
 from .logger import logger
@@ -189,6 +191,95 @@ def declare_native_global(module, llvm_type, symbol, tls, node, *, weak=False, v
     if tls:
         value.storage_class = 'thread_local'
     return value, True
+
+
+@dataclass(frozen=True)
+class _NativeAlias:
+    name: str
+    target: ir.GlobalValue
+    prefix: str
+    storage: str
+    value_type: ir.Type
+
+    def __str__(self):
+        from llvmlite.ir.values import _escape_string
+
+        qualifiers = ' '.join(part for part in (self.prefix, self.storage) if part)
+        if qualifiers:
+            qualifiers += ' '
+        return (f'@"{_escape_string(self.name)}" = {qualifiers}alias {self.value_type}, '
+                f'{self.target.type} {self.target.get_reference()}')
+
+
+def define_native_alias(module, name, target_name, linkage, visibility, node):
+    target = module.globals.get(target_name)
+    declaration = module.globals.get(name)
+    if isinstance(target, ir.Function) and not target.is_declaration:
+        value_type = target.function_type
+        storage = ''
+        compatible = (isinstance(declaration, ir.Function)
+                      and declaration.is_declaration
+                      and declaration.function_type == value_type
+                      and (declaration.calling_convention or 'ccc')
+                      == (target.calling_convention or 'ccc'))
+    elif isinstance(target, ir.GlobalVariable) and target.initializer is not None:
+        if target.linkage == 'common':
+            logger.error('A global alias requires a definition with allocated storage',
+                         node=node, exc_type=ValueError)
+        value_type = target.value_type
+        storage = target.storage_class
+        compatible = (isinstance(declaration, ir.GlobalVariable)
+                      and declaration.initializer is None
+                      and declaration.value_type == value_type
+                      and declaration.storage_class == storage)
+    else:
+        logger.error(f'Global alias {name!r} requires a definition of {target_name!r}',
+                     node=node, exc_type=ValueError)
+
+    if declaration is not None:
+        contract = getattr(declaration, '_pc_declaration_contract', None)
+        weak = linkage in ('weak', 'weak_odr', 'linkonce_odr')
+        if not compatible or (contract is not None and contract[:2] != (weak, visibility)):
+            logger.error(f'Conflicting declaration or definition of global alias {name!r}',
+                         node=node, exc_type=ValueError)
+
+    if not hasattr(module, '_pc_native_aliases'):
+        module._pc_native_aliases = {}
+    prefix = llvm_symbol_prefix(linkage, visibility)
+    module._pc_native_aliases[name] = _NativeAlias(name, target, prefix, storage, value_type)
+
+
+def render_native_module(module):
+    aliases = getattr(module, '_pc_native_aliases', None)
+    if not aliases:
+        return str(module)
+    rendered = copy.copy(module)
+    rendered.globals = module.globals.copy()
+    rendered.globals.update(aliases)
+    return str(rendered)
+
+
+def define_storage_address(target, name):
+    """Expose the live storage and its original initialized bytes."""
+    module = target.parent
+    if name in module.globals:
+        return
+    initial = ir.GlobalVariable(module, target.value_type, name + '_initial')
+    initial.linkage = 'private'
+    initial.global_constant = True
+    initial.unnamed_addr = True
+    initial.initializer = target.initializer
+    address_type = ir.IntType(8).as_pointer()
+    function = ir.Function(module, ir.FunctionType(address_type, (ir.IntType(8),)), name)
+    function.linkage = 'weak_odr'
+    builder = ir.IRBuilder(function.append_basic_block('entry'))
+    use_initial = builder.icmp_unsigned('!=', function.args[0], ir.Constant(ir.IntType(8), 0))
+    builder.ret(builder.select(use_initial, builder.bitcast(initial, address_type),
+                               builder.bitcast(target, address_type)))
+    readers = getattr(module, '_pc_storage_readers', None)
+    if readers is None:
+        module._pc_storage_readers = readers = set()
+    readers.add(name)
 
 
 def make_memory_volatile(instruction):

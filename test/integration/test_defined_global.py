@@ -1,5 +1,6 @@
 """A native C client can use PythoC-defined data without an adapter."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
@@ -15,7 +16,8 @@ from llvmlite import binding, ir
 
 import pythoc
 from pythoc import (
-    array, compile, extern_global, i8, i32, ptr, static, struct, u8, union,
+    alias_global, array, compile, extern_global, i8, i32, pc_literal, ptr, static, struct,
+    thread_local, u8, union,
 )
 from pythoc.artifact import LinkPlan
 from pythoc.decorators.class_statics import _StaticMember
@@ -54,7 +56,7 @@ class AlignedRelocation:
     address: ptr[i32]
 
 
-@compile(static_member_symbol_prefix='', linkage='external')
+@compile
 class NativeData:
     pc_defined_counter: static[i32] = _StaticMember(37, alignment=32)
     pc_defined_array: static[array[i32, 3]] = (2, 5, 9)
@@ -70,20 +72,119 @@ class NativeData:
     }
 
 
-@compile(static_member_symbol_prefix='', linkage='internal')
+for member in (
+    'pc_defined_counter', 'pc_defined_array', 'pc_defined_zero',
+    'pc_counter_address', 'pc_array_element', 'pc_aligned_relocation',
+    'pc_union_seed', 'pc_relocated_union',
+):
+    alias_global(member, getattr(NativeData, member))
+
+alias_global('pc_legacy_counter', NativeData.pc_defined_counter, linkage='weak')
+legacy_counter = extern_global(i32, 'pc_legacy_counter', lib='', weak=True)
+counter_definition = NativeData.pc_defined_counter
+
+
+@compile(linkage='internal')
 class SectionEntries:
     pc_entry_first: static[i32] = _StaticMember(17, section='pc_test_entries', used=True)
     pc_entry_second: static[i32] = _StaticMember(23, section='pc_test_entries', used=True)
 
 
-@compile(static_member_symbol_prefix='abi', suffix='v2', linkage='external')
-class Prefixed:
+@compile
+class ArgumentRecord:
+    tag: u8
+    value: i32
+
+
+@compile
+class NestedRecord:
+    fields: ArgumentRecord
+
+
+@compile
+class RuntimeCounter:
+    value: static[i32] = 7
+    record: static[ArgumentRecord] = (1, 7)
+    nested: static[NestedRecord] = ((2, 10),)
+    per_thread: thread_local[i32] = 91
+
+
+@union
+class PythonOnly:
+    value: static[i32] = 13
+
+
+@compile
+class NativeShared:
+    value: static[i32] = 5
+
+
+@compile
+def read_shared_counter() -> i32:
+    return NativeShared.value
+
+
+@compile(suffix='increment_shared_counter')
+def increment_shared_counter() -> i32:
+    NativeShared.value += 1
+    return NativeShared.value
+
+
+alias_global('pc_increment_shared', increment_shared_counter)
+
+
+@compile(suffix='write_runtime_counter')
+def write_runtime_counter(value: i32) -> i32:
+    RuntimeCounter.value = value
+    RuntimeCounter.record.value = value
+    RuntimeCounter.nested.fields.value = value
+    return RuntimeCounter.value
+
+
+@compile
+def write_thread_local_counter(value: i32) -> i32:
+    RuntimeCounter.per_thread = value
+    return RuntimeCounter.per_thread
+
+
+@compile
+def argument_value(value: i32 = 0) -> i32:
+    return value
+
+
+@compile
+def argument_record(record: ArgumentRecord) -> i32:
+    return i32(record.tag) + record.value
+
+
+@compile
+def return_record() -> ArgumentRecord:
+    return RuntimeCounter.record
+
+
+@compile
+def argument_union(value: UnionSeed) -> i32:
+    return i32(value.small.tag) + value.small.count
+
+
+@compile(suffix='v2')
+class Specialized:
     marker: static[i32] = 28
+
+
+alias_global('abi_v2.marker', Specialized.marker)
 
 
 @compile
 def defined_global_read() -> i32:
+    if ptr(legacy_counter) != ptr(NativeData.pc_defined_counter):
+        return -1
     return NativeData.pc_defined_counter
+
+
+@compile
+def captured_counter() -> i32:
+    return counter_definition
 
 
 @compile
@@ -114,6 +215,49 @@ def runtime_union_initializer(count: i32) -> i32:
 
 @unittest.skipUnless(shutil.which('cc'), 'requires a native C toolchain')
 class DefinedGlobalTest(unittest.TestCase):
+    def test_python_static_access_takes_a_snapshot(self):
+        initial = RuntimeCounter.value
+        record = RuntimeCounter.record
+        nested = RuntimeCounter.nested
+        self.assertIsInstance(initial, pc_literal)
+        self.assertEqual(write_runtime_counter(41), 41)
+        current = RuntimeCounter.value
+        self.assertEqual(argument_value(value=initial), 7)
+        self.assertEqual(argument_value(current), 41)
+        self.assertEqual(argument_record(record), 8)
+        self.assertEqual(record.value, 7)
+        self.assertEqual(nested.fields.value, 10)
+        self.assertEqual(RuntimeCounter.nested.fields.value, 41)
+        self.assertEqual(RuntimeCounter.record.value, return_record().value)
+        self.assertEqual(argument_record((1, current)), 42)
+        self.assertEqual(argument_record(ArgumentRecord(1, current)), 42)
+        self.assertEqual(argument_union(NativeData.pc_union_seed), -8)
+        self.assertEqual(hash(current), hash(argument_value(current)))
+        write_runtime_counter(99)
+        self.assertEqual(current, 41)
+        self.assertEqual(RuntimeCounter.value, 99)
+
+    def test_python_can_read_storage_before_any_native_user_is_defined(self):
+        reference = PythonOnly.value
+        self.assertEqual(argument_value(reference), 13)
+
+        @compile(suffix='write_python_only')
+        def write(value: i32) -> i32:
+            PythonOnly.value = value
+            return PythonOnly.value
+
+        self.assertEqual(write(23), 23)
+        self.assertEqual(argument_value(reference), 13)
+        self.assertEqual(argument_value(PythonOnly.value), 23)
+
+    def test_python_reads_a_thread_local_reference_in_the_calling_thread(self):
+        initial = RuntimeCounter.per_thread
+        self.assertEqual(write_thread_local_counter(17), 17)
+        self.assertEqual(argument_value(initial), 91)
+        self.assertEqual(argument_value(RuntimeCounter.per_thread), 17)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertEqual(pool.submit(lambda: int(RuntimeCounter.per_thread)).result(), 91)
+
     def test_union_alignment_does_not_widen_pointer_relocations(self):
         self.assertEqual(defined_aligned_relocation_read(), 37)
 
@@ -122,38 +266,45 @@ class DefinedGlobalTest(unittest.TestCase):
             directory = Path(temporary)
             (directory / 'check.py').write_text('''\
 from pathlib import Path
-from pythoc import compile, flush_all_pending_outputs, i32, static
+from pythoc import alias_global, compile, flush_all_pending_outputs, i32, static
 from pythoc.build.output_manager import get_output_manager
 
-@compile(static_member_symbol_prefix='', linkage='external')
+@compile
 class Globals:
     pc_replay_counter: static[i32] = 42
+    untouched: static[i32] = 63
+
+alias_global('pc_replay_counter', Globals.pc_replay_counter)
 
 flush_all_pending_outputs()
 manager = get_output_manager()
-key = Globals._static_group_key
+key = Globals._static_storage_groups['pc_replay_counter']
 text = manager.get_ir_text(key)
-assert 'global i32 42' in text, text
+assert 'Globals.pc_replay_counter' in text and 'global i32 42' in text, text
+assert 'alias i32' in text, text
+assert 'Globals.untouched' not in text, text
 print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
 ''')
             first = subprocess.check_output([sys.executable, 'check.py'], cwd=directory)
             second = subprocess.check_output([sys.executable, 'check.py'], cwd=directory)
             self.assertEqual(first, second)
 
-    def test_duplicate_definition_points_to_second_static_member(self):
+    def test_duplicate_alias_points_to_second_declaration(self):
         output = StringIO()
         with (pythoc.CompileSession(), patch.object(logger, 'raise_on_error', True),
               redirect_stderr(output), self.assertRaisesRegex(ValueError, 'Duplicate definition')):
-            @compile(static_member_symbol_prefix='', linkage='external')
+            @compile
             class First:
                 pc_duplicate_data: static[i32] = 1
 
-            @compile(static_member_symbol_prefix='', linkage='external')
+            @compile
             class Second:
                 pc_duplicate_data: static[i32] = 2
 
+            alias_global('pc_duplicate_data', First.pc_duplicate_data)
+            alias_global('pc_duplicate_data', Second.pc_duplicate_data)
             pythoc.flush_all_pending_outputs()
-        self.assertRegex(output.getvalue(), r'\[test_defined_global.py:\d+:\d+\] Duplicate definition')
+        self.assertRegex(output.getvalue(), r'\[test_defined_global.py:\d+\] Duplicate definition')
 
     def test_packed_union_initializer_diagnoses_unaligned_relocation(self):
         @struct(alignment=8)
@@ -168,15 +319,31 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
         output = StringIO()
         with (pythoc.CompileSession(), patch.object(logger, 'raise_on_error', True),
               redirect_stderr(output), self.assertRaisesRegex(ValueError, 'relocation at offset 1')):
-            @compile(static_member_symbol_prefix='', linkage='external')
+            @compile
             class PackedData:
                 pc_packed_counter: static[i32] = 42
                 pc_packed_relocation: static[PackedRelocation] = lambda: {
                     'entry': (1, ptr(PackedData.pc_packed_counter)),
                 }
 
+            alias_global('pc_packed_counter', PackedData.pc_packed_counter)
+            alias_global('pc_packed_relocation', PackedData.pc_packed_relocation)
             pythoc.flush_all_pending_outputs()
         self.assertRegex(output.getvalue(), r'\[test_defined_global.py:\d+:\d+\] Union initializer')
+
+    def test_alias_conflicts_with_a_function_definition(self):
+        with (pythoc.CompileSession(), patch.object(logger, 'raise_on_error', True),
+              self.assertRaisesRegex(ValueError, 'Conflicting declaration or definition')):
+            @compile
+            def pc_alias_function_collision() -> i32:
+                return 0
+
+            @compile
+            class Globals:
+                counter: static[i32] = 7
+
+            alias_global('pc_alias_function_collision', Globals.counter)
+            pythoc.flush_all_pending_outputs()
 
     def test_conflicting_weak_declarations_are_rejected_in_both_orders(self):
         for weak in (True, False):
@@ -198,27 +365,29 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
 
         with (pythoc.CompileSession(), patch.object(logger, 'raise_on_error', True),
               self.assertRaisesRegex(TypeError, 'inline zero-argument lambda')):
-            @compile(static_member_symbol_prefix='', linkage='external')
+            @compile
             class Ambiguous:
                 pc_ambiguous_init: static[i32] = select(lambda: 11, initializer=lambda: 22)
 
+            alias_global('pc_ambiguous_init', Ambiguous.pc_ambiguous_init)
             pythoc.flush_all_pending_outputs()
 
     def test_deferred_initializer_rejects_discarded_runtime_work(self):
         with tempfile.TemporaryDirectory(prefix='pc-static-runtime-') as temporary:
             directory = Path(temporary)
             (directory / 'check.py').write_text('''\
-from pythoc import compile, i32, static
+from pythoc import alias_global, compile, i32, static
 from pythoc.artifact import LinkPlan
 
 @compile
 def runtime() -> i32:
     return 1
 
-@compile(static_member_symbol_prefix='', linkage='external')
+@compile
 class Globals:
     counter: static[i32] = lambda: (runtime(), 7)[1]
 
+alias_global('pc_invalid_counter', Globals.counter)
 LinkPlan.from_all_groups()
 ''')
             result = subprocess.run([sys.executable, 'check.py'], cwd=directory,
@@ -231,16 +400,20 @@ LinkPlan.from_all_groups()
         with tempfile.TemporaryDirectory(prefix='pc-static-owner-') as temporary:
             directory = Path(temporary)
             (directory / 'provider.py').write_text('''\
-from pythoc import compile, i32, static
+from pythoc import alias_global, compile, i32, static
 
-@compile(static_member_symbol_prefix='', linkage='external')
+@compile
 class Globals:
     pc_cross_module_counter: static[i32] = 19
     pc_cross_module_unused: static[i32] = 23
+
+alias_global('pc_cross_module_counter', Globals.pc_cross_module_counter)
 ''')
             (directory / 'consumer.py').write_text('''\
 from provider import Globals
-from pythoc import compile, i32
+from pythoc import alias_global, compile, i32
+
+alias_global('pc_cross_module_unused', Globals.pc_cross_module_unused)
 
 @compile
 def read_counter() -> i32:
@@ -302,7 +475,8 @@ int main(void) {
 
     def test_native_client_reads_and_writes_defined_storage(self):
         roots = [defined_global_read, defined_array_read, defined_union_read,
-                 defined_relocated_union_read, defined_aligned_relocation_read]
+                 defined_relocated_union_read, defined_aligned_relocation_read,
+                 read_shared_counter, increment_shared_counter, captured_counter]
         objects = LinkPlan.from_compiled_symbols(roots).obj_files
         with tempfile.TemporaryDirectory(prefix='pc-defined-global-') as tmp:
             directory = Path(tmp)
@@ -310,7 +484,7 @@ int main(void) {
             source.write_text('''\
 #include <stdint.h>
 extern int pc_defined_counter, pc_defined_array[3], pc_defined_zero, *pc_counter_address;
-extern int *pc_array_element;
+extern int *pc_array_element, pc_legacy_counter;
 extern int prefixed_marker __asm__("abi_v2.marker");
 extern union { struct { uint8_t tag; int count; } small; uint8_t bytes[16]; } pc_union_seed;
 extern union {
@@ -320,6 +494,8 @@ extern union {
 extern union __attribute__((aligned(16))) { int *address; } pc_aligned_relocation;
 extern int defined_global_read(void), defined_array_read(void);
 extern int defined_union_read(void), defined_relocated_union_read(void);
+extern int read_shared_counter(void), pc_increment_shared(void);
+extern int captured_counter(void);
 int main(void) {
     if (pc_defined_counter != 37 || pc_defined_array[2] != 9 || pc_defined_zero ||
         prefixed_marker != 28 ||
@@ -332,9 +508,12 @@ int main(void) {
         pc_aligned_relocation.address != &pc_defined_counter || (uintptr_t)&pc_aligned_relocation % 16 ||
         defined_relocated_union_read() != 9)
         return 1;
-    pc_defined_counter = 12;
+    pc_legacy_counter = 12;
     pc_defined_array[1] = 13;
-    return defined_global_read() != 12 || defined_array_read() != 13;
+    if (read_shared_counter() != 5 || pc_increment_shared() != 6 || read_shared_counter() != 6)
+        return 1;
+    return defined_global_read() != 12 || defined_array_read() != 13 ||
+           captured_counter() != 37;
 }
 ''')
             output = directory / 'consumer'

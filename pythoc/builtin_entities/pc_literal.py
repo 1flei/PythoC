@@ -139,17 +139,20 @@ class pc_literal:
     Scalars store numeric values; wide floats retain exact target bits.
     Compound types (struct, array, enum) store richer payloads; see
     ``_from_composite_call`` and ``_from_ctypes_result``.
+    Values read from a static member can also carry its linker identity.
     """
 
-    __slots__ = ('_value', '_pc_type', '_fields', '_field_names',
-                 '_ctypes_owner')
+    __slots__ = ('_raw_value', '_pc_type', '_fields', '_field_names',
+                 '_ctypes_owner', '_symbol_origin', '_value_loader')
 
     def __init__(self, value: Any, pc_type: Any):
         if _is_float(pc_type):
             from ..llvm_extensions import format_for_type
             fmt = format_for_type(pc_type.get_llvm_type())
             value = fmt.normalize(value) if fmt is not None else float(value)
-        self._value = value
+        self._symbol_origin = None
+        self._value_loader = None
+        self._raw_value = value
         self._pc_type = pc_type
         self._fields: Optional[dict] = None
         self._field_names: Optional[list] = None
@@ -158,6 +161,33 @@ class pc_literal:
         # instance behaves as a thin tag layer over a live ctypes value;
         # _to_ctypes() will hand back the same object zero-copy.
         self._ctypes_owner = None
+
+    @property
+    def _value(self):
+        return self._as_value()._raw_value
+
+    def _as_value(self):
+        loader = self._value_loader
+        if loader is not None:
+            snapshot = loader()
+            self._raw_value = snapshot._raw_value
+            self._fields = snapshot._fields
+            self._field_names = snapshot._field_names
+            self._ctypes_owner = snapshot._ctypes_owner
+            self._value_loader = None
+        return self
+
+    @classmethod
+    def _from_pending_value(cls, pc_type, loader):
+        literal = cls.__new__(cls)
+        literal._pc_type = pc_type
+        literal._raw_value = None
+        literal._fields = None
+        literal._field_names = None
+        literal._ctypes_owner = None
+        literal._symbol_origin = None
+        literal._value_loader = loader
+        return literal
 
     # ------------------------------------------------------------------
     # Factory helpers
@@ -176,6 +206,8 @@ class pc_literal:
     def _from_composite_call(cls, unified_type, *args, **kwargs):
         """Called by injected ``__new__`` on @compile class / @union / @enum."""
         inst = cls.__new__(cls)
+        inst._symbol_origin = None
+        inst._value_loader = None
         inst._pc_type = unified_type
         inst._ctypes_owner = None
         unified_type._ensure_field_types_resolved()
@@ -185,7 +217,7 @@ class pc_literal:
         if not args and not kwargs:
             # Zero-arg construction: uninitialised fields
             inst._fields = {n: None for n in field_names}
-            inst._value = None
+            inst._raw_value = None
         else:
             # Positional arg construction (Python-level convenience)
             inst._fields = {}
@@ -196,8 +228,25 @@ class pc_literal:
                     inst._fields[name] = kwargs[name]
                 else:
                     inst._fields[name] = None
-            inst._value = inst._fields
+            inst._raw_value = inst._fields
         return inst
+
+    @classmethod
+    def _from_native_storage(cls, address, pc_type, node):
+        """Copy the stored value at the Python by-value boundary."""
+        import ctypes
+
+        ctype = pc_type.get_ctypes_type()
+        size = pc_type.get_layout().allocation_size
+        if ctype is None or ctypes.sizeof(ctype) != size:
+            logger.error(f'{pc_type.get_name()} has no Python value conversion',
+                         node=node, exc_type=TypeError)
+        data = ctype.from_buffer_copy(ctypes.string_at(address, size))
+        aggregate = isinstance(data, (ctypes.Structure, ctypes.Union, ctypes.Array))
+        if not aggregate and not getattr(pc_type, '_is_pointer', False):
+            data = data.value
+        result = cls._from_ctypes_result(data, pc_type)
+        return result if isinstance(result, cls) else cls(result, pc_type)
 
     @classmethod
     def _from_ctypes_result(cls, ctypes_result, pc_type):
@@ -231,20 +280,28 @@ class pc_literal:
             # semantics (cast, lifetime, dereferencing) are not lost when
             # the value flows back into another native call.
             inst = cls.__new__(cls)
+            inst._symbol_origin = None
+            inst._value_loader = None
             inst._pc_type = pc_type
             inst._fields = None
             inst._field_names = None
             inst._ctypes_owner = ctypes_result
             if hasattr(ctypes_result, 'value'):
-                inst._value = ctypes_result.value or 0
+                inst._raw_value = ctypes_result.value or 0
             elif isinstance(ctypes_result, int):
-                inst._value = ctypes_result
+                inst._raw_value = ctypes_result
             else:
-                inst._value = ct.cast(ctypes_result, ct.c_void_p).value or 0
+                inst._raw_value = ct.cast(ctypes_result, ct.c_void_p).value or 0
             return inst
 
-        if isinstance(ctypes_result, ct.Structure):
+        if isinstance(ctypes_result, (ct.Structure, ct.Union)):
             return cls._struct_from_ctypes(ctypes_result, pc_type)
+        if isinstance(ctypes_result, ct.Array) and getattr(pc_type, 'dimensions', None):
+            from ..type_descriptor import _array_item_type
+
+            element = _array_item_type(pc_type)
+            return cls(tuple(cls._from_ctypes_result(item, element)
+                             for item in ctypes_result), pc_type)
 
         return ctypes_result
 
@@ -260,13 +317,15 @@ class pc_literal:
         backing buffer may be freed by ctypes shortly after).
         """
         inst = cls.__new__(cls)
+        inst._symbol_origin = None
+        inst._value_loader = None
         inst._pc_type = pc_type
         inst._field_names = list(getattr(pc_type, '_field_names', None) or [])
         # Sentinel dict signalling "compound, fields readable lazily".
         # Real values are fetched on demand from _ctypes_owner.
         inst._fields = {}
         inst._ctypes_owner = ct_struct
-        inst._value = ct_struct
+        inst._raw_value = ct_struct
         return inst
 
     def _materialize_field(self, name):
@@ -318,6 +377,11 @@ class pc_literal:
     # Compile-time lowering (get_value protocol)
     # ------------------------------------------------------------------
 
+    def _get_value_for_module(self, visitor, node):
+        if self._value_loader is not None and visitor.module is not None:
+            return self._symbol_origin.lower_initial(visitor, node)
+        return self.get_value()
+
     def get_value(self):
         """Return a ``ValueRef`` for use inside ``@compile``.
 
@@ -360,6 +424,7 @@ class pc_literal:
         from .python_type import PythonType
         from ..valueref import wrap_value
 
+        self._as_value()
         owner = object.__getattribute__(self, '_ctypes_owner')
         field_names = object.__getattribute__(self, '_field_names') or []
         if field_names:
@@ -409,6 +474,8 @@ class pc_literal:
     def _to_ctypes(self, param_type):
         """Convert this pc_literal to a ctypes value for native execution."""
         import ctypes as ct
+
+        self._as_value()
 
         # Owner-backed path: we already hold a live ctypes object created
         # by a previous native call.  Preserve native memory semantics
@@ -502,6 +569,7 @@ class pc_literal:
     # ------------------------------------------------------------------
 
     def __repr__(self):
+        self._as_value()
         name = 'pc_literal'
         if self._pc_type is not None and hasattr(self._pc_type, 'get_name'):
             name = self._pc_type.get_name()
@@ -577,6 +645,7 @@ class pc_literal:
     # ------------------------------------------------------------------
 
     def __hash__(self):
+        self._as_value()
         owner = object.__getattribute__(self, '_ctypes_owner')
         if owner is not None:
             # ctypes Structure / pointer instances are not hashable; use
@@ -617,6 +686,7 @@ class pc_literal:
     def __getattr__(self, name: str):
         if name.startswith('_'):
             raise AttributeError(name)
+        self._as_value()
         fields = object.__getattribute__(self, '_fields')
         if fields is not None:
             if name in fields:
@@ -634,6 +704,7 @@ class pc_literal:
         if name.startswith('_'):
             object.__setattr__(self, name, value)
             return
+        self._as_value()
         fields = object.__getattribute__(self, '_fields')
         owner = object.__getattribute__(self, '_ctypes_owner') \
             if hasattr(type(self), '_ctypes_owner') else None
@@ -657,6 +728,7 @@ class pc_literal:
 
     def __iter__(self):
         """Allow *struct_val unpacking by iterating over field values."""
+        self._as_value()
         fields = object.__getattribute__(self, '_fields')
         owner = object.__getattribute__(self, '_ctypes_owner')
         field_names = object.__getattribute__(self, '_field_names') or []
@@ -675,6 +747,7 @@ class pc_literal:
 
     def __len__(self):
         """Return number of fields for struct pc_literal."""
+        self._as_value()
         fields = object.__getattribute__(self, '_fields')
         owner = object.__getattribute__(self, '_ctypes_owner')
         if owner is not None or fields is not None:

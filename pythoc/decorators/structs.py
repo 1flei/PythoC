@@ -12,7 +12,6 @@ def compile_dynamic_class(
     type_factory=None,
     captured_symbols=None,
     static_linkage='weak_odr',
-    static_member_symbol_prefix=None,
     layout_config=None,
     effect_suffix=_INHERIT_EFFECT_SUFFIX,
 ):
@@ -50,8 +49,8 @@ def compile_dynamic_class(
     class_ast, diagnostic_source = _read_class_source(cls)
     class_body = class_ast.body if class_ast is not None else []
     field_nodes = class_annotation_nodes(class_ast)
-    cls._static_field_nodes = {stmt.target.id: stmt for stmt in field_nodes.values()}
-    cls._static_initializer_source = diagnostic_source
+    from .class_statics import setup_class_static_declarations
+    setup_class_static_declarations(cls, field_nodes, diagnostic_source, static_linkage)
     
     # === UNIFIED STRUCT COMPILATION PATH ===
     # This handles ALL cases: overload/non-overload, dynamic/static, with/without source
@@ -168,8 +167,6 @@ def compile_dynamic_class(
     else:
         cls._anonymous_suffix = None
         cls._compile_suffix = None
-    cls._static_linkage = static_linkage
-    cls._static_member_symbol_prefix = static_member_symbol_prefix
     
     # Delegate all protocol methods to unified type
     cls.handle_type_call = unified_type.handle_type_call

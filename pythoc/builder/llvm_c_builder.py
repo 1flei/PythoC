@@ -241,11 +241,15 @@ class LLVMCBuilder(LLVMBuilder):
         else:
             func_type = ir.FunctionType(return_type, param_types, var_arg=var_arg)
 
-        if existing_func is not None and isinstance(existing_func, ir.Function):
+        if existing_func is not None:
+            if not isinstance(existing_func, ir.Function):
+                logger.error(f"Function '{name}' conflicts with a data symbol",
+                             node=logger.current_location(), exc_type=TypeError)
             if existing_func.function_type != func_type:
-                raise TypeError(
+                logger.error(
                     f"Conflicting function signature for '{name}': "
-                    f"{existing_func.function_type} != {func_type}"
+                    f"{existing_func.function_type} != {func_type}",
+                    node=logger.current_location(), exc_type=TypeError,
                 )
             logger.debug(f"declare_function: using existing_func {name}, existing type={existing_func.type}, new type={func_type}")
             ir_function = existing_func

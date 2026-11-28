@@ -301,15 +301,18 @@ class union(UnionType):
         from ..decorators.visible import capture_user_caller_symbols
         captured_symbols = capture_user_caller_symbols()
         from ..decorators.class_methods import _read_class_source, attach_class_methods
+        from ..decorators.class_statics import setup_class_static_declarations
         from ..source import class_annotation_nodes
         class_ast, source = _read_class_source(target_cls)
+        field_nodes = class_annotation_nodes(class_ast)
+        setup_class_static_declarations(target_cls, field_nodes, source, 'weak_odr')
 
         # Mark as union
         target_cls._is_union = True
         target_cls._is_struct = False
         
         # Use common field parsing logic
-        parsed = cls._parse_class_fields(target_cls, class_annotation_nodes(class_ast), source)
+        parsed = cls._parse_class_fields(target_cls, field_nodes, source)
 
         # Create union type
         unified_type = create_union_type(

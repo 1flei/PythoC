@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 from pythoc import (
-    array, compile, enum, func, i32, i64, mark_type_defined, ptr, sizeof, static,
+    alias_global, array, compile, enum, func, i32, i64, mark_type_defined, ptr, sizeof, static,
 )
 
 
@@ -58,6 +58,7 @@ class DeferredStatic:
 
 mark_type_defined('StorageBecomingInstance', i64)
 mark_type_defined('StorageBecomingStatic', static[i32])
+alias_global('pc_deferred_static', DeferredStatic.selected)
 
 
 @compile

@@ -104,18 +104,15 @@ caller()
 
     def test_type_failures_are_reported_at_the_declaration_or_use(self):
         cases = (
-            ('class_native_name', 'from pythoc import compile, i32\n\n'
-             "@compile(name='native')\nclass Bad:\n    field: i32\n",
-             '3', 'native function name applies only to functions'),
-            ('function_static_prefix', 'from pythoc import compile, i32\n\n'
-             "@compile(static_member_symbol_prefix='pc')\ndef bad() -> i32:\n    return 0\n",
-             '3', 'static_member_symbol_prefix applies only to classes'),
+            ('class_visibility', 'from pythoc import compile, i32\n\n'
+             "@compile(visibility='hidden')\nclass Bad:\n    field: i32\n",
+             '3', 'function visibility applies only to functions'),
             ('named_yield', 'from pythoc import compile, i32\n\n'
-             "@compile(name='native')\ndef bad():\n    yield i32(0)\n",
-             '3', 'Native naming and visibility require a standalone function'),
+             "@compile(visibility='hidden')\ndef bad():\n    yield i32(0)\n",
+             '3', 'Native visibility requires a standalone function'),
             ('named_parametric_yield', 'from pythoc import compile, param\n\n'
-             "@compile(name='native')\ndef bad(value: param):\n    yield value\n",
-             '3', 'Native naming and visibility require a standalone function'),
+             "@compile(visibility='hidden')\ndef bad(value: param):\n    yield value\n",
+             '3', 'Native visibility requires a standalone function'),
             ('bad_enum', "from pythoc import enum, i32\n\n"
              "@enum(i32)\nclass Bad:\n    Variant: '17'\n",
              '5:13', 'Cannot use as type: 17'),

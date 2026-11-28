@@ -350,6 +350,24 @@ def _load_manifest_extension(manifest):
     return module
 
 
+_storage_libraries = {}
+
+
+def installed_storage_reader(symbol):
+    """Look up storage already linked into an installed Python extension."""
+    import ctypes
+
+    for path in _manifest_modules:
+        library = _storage_libraries.get(path)
+        if library is None:
+            library = ctypes.CDLL(path)
+            _storage_libraries[path] = library
+        reader = getattr(library, symbol, None)
+        if reader is not None:
+            return reader
+    return None
+
+
 def _runtime_sources():
     here = os.path.dirname(os.path.abspath(__file__))
     include = sysconfig.get_config_var('INCLUDEPY') or sysconfig.get_path('include')

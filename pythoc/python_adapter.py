@@ -976,6 +976,7 @@ def _write_version_script(output_path: str, init_symbol: str) -> Optional[str]:
             '  global:',
             '    {};'.format(init_symbol),
             '    pythoc_pyadapter_*;',
+            '    pythoc_storage_address_*;',
             '  local:',
             '    *;',
             '};',

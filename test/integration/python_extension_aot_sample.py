@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 
-from pythoc import compile, compile_to_executable, compile_to_python_extension, i32, i64
+from pythoc import alias_global, compile, compile_to_executable, compile_to_python_extension, i32, i64, static
 
 
 @compile
@@ -12,9 +12,22 @@ def add(a: i64, b: i64) -> i64:
     return a + b
 
 
-@compile(name='abs')
+@compile
 def custom_abs(value: i32) -> i32:
     return 42
+
+alias_global('abs', custom_abs)
+
+
+@compile
+class Storage:
+    counter: static[i64] = 7
+
+
+@compile
+def update_counter(value: i64) -> i64:
+    Storage.counter = value
+    return Storage.counter
 
 
 @compile
@@ -30,6 +43,13 @@ def run_checks():
             raise SystemExit('installed adapter returned the wrong result')
         if not custom_abs.is_fast_bound() or custom_abs(-6) != 42:
             raise SystemExit('installed adapter did not call the PythoC abs')
+        initial_counter = Storage.counter
+        if not update_counter.is_fast_bound() or update_counter(20) != 20:
+            raise SystemExit('installed adapter did not update its class static')
+        if add(Storage.counter, 22) != 42:
+            raise SystemExit('static argument was not read from the installed extension')
+        if add(initial_counter, 22) != 29:
+            raise SystemExit('previous class static read did not keep its value')
         return
 
     out_dir = os.path.join('build', 'python_ext_check')
@@ -78,7 +98,7 @@ def run_checks():
             raise SystemExit('native executable is missing the kernel symbol')
 
     compile_to_python_extension(
-        add, custom_abs,
+        add, custom_abs, update_counter,
         output_path=os.path.join(out_dir, '_pythoc_native'),
         module_name='_pythoc_native',
     )

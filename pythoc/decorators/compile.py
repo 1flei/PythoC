@@ -283,7 +283,6 @@ def _compile_parametric_specialization(
         param_types=param_types,
         return_type=return_type,
         name=factory_wrapper._original_name,
-        _native_name=factory_wrapper._native_name,
         suffix=suffix,
         attrs=factory_wrapper._original_fn_attrs,
         linkage=getattr(factory_wrapper, '_original_linkage', None),
@@ -319,7 +318,6 @@ def _create_parametric_factory_wrapper(
     effect_suffix,
     linkage=None,
     visibility=None,
-    native_name=None,
 ):
     """Create a factory wrapper for a function with parametric parameters.
 
@@ -372,7 +370,6 @@ def _create_parametric_factory_wrapper(
     wrapper._original_fn_attrs = set(fn_attrs) if fn_attrs else set()
     wrapper._original_linkage = linkage
     wrapper._original_visibility = visibility
-    wrapper._native_name = native_name
     wrapper._original_compile_suffix = compile_suffix
     wrapper._original_effect_suffix = effect_suffix
     wrapper._source_file = source_file
@@ -789,7 +786,7 @@ def get_compiler(source_file, user_globals, has_suffix=False):
 
 def compile(func_or_class=None, suffix=None, attrs=None,
             linkage=None, _effect_suffix=None, _effect_scope=_SCOPE_NOT_PROVIDED,
-            *, visibility=None, name=None, static_member_symbol_prefix=None):
+            *, visibility=None):
     """
     Compile a Python function or class to native code.
     
@@ -810,12 +807,6 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                define the same symbol; default for class statics).
         visibility: Export visibility of a function definition on supporting
                targets. Accepts 'default', 'hidden', or 'protected'.
-        name: Native base name for a function. Compilation and effect suffixes
-               are appended as usual. Defaults to the Python function name.
-        static_member_symbol_prefix: Class-only prefix for native static member
-               symbols. None uses the class name; an empty string uses bare
-               member names. An explicit prefix defines storage in the class's
-               source module.
         _effect_suffix: Internal parameter for effect override (from with effect(suffix=X)).
                 This IS contagious - propagates to transitive calls that use effects.
         _effect_scope: Internal parameter for transitive effect compilation.
@@ -843,15 +834,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
     # Normalize compile_suffix early
     compile_suffix = normalize_suffix(suffix)
     fn_attrs = set(attrs) if attrs else set()
-    invalid_name = name is not None and (not isinstance(name, str) or not name or '\0' in name)
-    invalid_prefix = static_member_symbol_prefix is not None and (
-            not isinstance(static_member_symbol_prefix, str)
-            or '\0' in static_member_symbol_prefix)
     option_node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
-    if invalid_name or invalid_prefix:
-        message = ('native function name must be a nonempty string without NUL' if invalid_name
-                   else 'static_member_symbol_prefix must be a string without NUL')
-        logger.error(message, node=option_node, exc_type=TypeError)
 
     from ..ir_helpers import validate_func_linkage, validate_symbol_visibility
     func_name = getattr(func_or_class, '__name__', None)
@@ -879,9 +862,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                                 fn_attrs=fn_attrs,
                                 linkage=linkage,
                                 visibility=visibility,
-                                static_linkage=static_linkage,
-                                static_member_symbol_prefix=static_member_symbol_prefix,
-                                native_name=name)
+                                static_linkage=static_linkage)
         return decorator
 
     return _compile_impl(func_or_class, option_node,
@@ -892,9 +873,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                         fn_attrs=fn_attrs,
                         linkage=linkage,
                         visibility=visibility,
-                        static_linkage=static_linkage,
-                        static_member_symbol_prefix=static_member_symbol_prefix,
-                        native_name=name)
+                        static_linkage=static_linkage)
 
 
 def _compile_impl(func_or_class, option_node,
@@ -906,9 +885,7 @@ def _compile_impl(func_or_class, option_node,
                   fn_attrs=None,
                   linkage=None,
                   visibility=None,
-                  static_linkage='weak_odr',
-                  static_member_symbol_prefix=None,
-                  native_name=None):
+                  static_linkage='weak_odr'):
     """Internal implementation of compile decorator.
     
     Uses 4-tuple group_key: (source_file, scope, compile_suffix, effect_suffix)
@@ -934,26 +911,19 @@ def _compile_impl(func_or_class, option_node,
         if visibility is not None:
             logger.error('function visibility applies only to functions',
                          node=option_node, exc_type=TypeError)
-        if native_name is not None:
-            logger.error('native function name applies only to functions',
-                         node=option_node, exc_type=TypeError)
         cls = _compile_dynamic_class(
             func_or_class,
             suffix=compile_suffix,
             captured_symbols=captured_symbols,
             static_linkage=static_linkage,
-            static_member_symbol_prefix=static_member_symbol_prefix,
             effect_suffix=effect_suffix,
         )
-        # C frontends use this decorator option to request source-owned storage.
-        if static_member_symbol_prefix is not None:
-            from .class_statics import register_static_definitions
-            register_static_definitions(cls, option_node)
+        from .class_statics import _StaticMember, _register_static_definition
+        for member, _, pc_type, initializer in cls._type_declaration:
+            if member in cls._static_members and isinstance(initializer, _StaticMember):
+                _register_static_definition(cls, member, pc_type, initializer, option_node)
         return cls
 
-    if static_member_symbol_prefix is not None:
-        logger.error('static_member_symbol_prefix applies only to classes',
-                     node=option_node, exc_type=TypeError)
     func = func_or_class
 
     from ..python_call import create_compiled_callable, try_bind_installed_adapter
@@ -988,8 +958,8 @@ def _compile_impl(func_or_class, option_node,
     from ..call_normalization import native_positional_parameters
 
     yield_analyzer = analyze_yield_function(func_ast)
-    if yield_analyzer and (native_name is not None or visibility is not None):
-        logger.error('Native naming and visibility require a standalone function',
+    if yield_analyzer and visibility is not None:
+        logger.error('Native visibility requires a standalone function',
                      node=option_node, exc_type=TypeError)
 
     registry = _get_registry()
@@ -1011,7 +981,7 @@ def _compile_impl(func_or_class, option_node,
 
     registry.register_function_source(source_file, func.__name__, func_source)
 
-    actual_func_name = native_name if native_name is not None else func.__name__
+    actual_func_name = func.__name__
 
     # Pre-identify parameters annotated directly with ``param`` so that their
     # names can be made available during annotation resolution without shadowing
@@ -1089,7 +1059,6 @@ def _compile_impl(func_or_class, option_node,
                 effect_suffix=effect_suffix,
                 linkage=linkage,
                 visibility=visibility,
-                native_name=native_name,
             )
 
     if yield_analyzer:
@@ -1347,8 +1316,7 @@ def _compile_impl(func_or_class, option_node,
             func, option_node, compile_suffix=st.compile_suffix, effect_suffix=effect_key,
             captured_symbols=st.captured_symbols, effect_scope=scope,
             effect_override_names=override_names, fn_attrs=func_info.fn_attrs,
-            linkage=func_info.linkage, visibility=func_info.visibility,
-            native_name=native_name)
+            linkage=func_info.linkage, visibility=func_info.visibility)
 
     binding_state.specialize = specialize
     

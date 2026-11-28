@@ -6,8 +6,9 @@ import unittest
 import tempfile
 import os
 
-from pythoc import i32
+from pythoc import alias_global, i32, pc_literal, static
 from pythoc.decorators import compile
+from pythoc.session import CompileSession
 
 
 class TestCompileDecorator(unittest.TestCase):
@@ -17,6 +18,20 @@ class TestCompileDecorator(unittest.TestCase):
         """Test basic decorator usage"""
         # Decorator should be callable
         self.assertTrue(callable(compile))
+
+    def test_global_alias_requires_a_distinct_symbol_and_static_storage(self):
+        with CompileSession():
+            @compile
+            class Globals:
+                instance: i32
+                counter: static[i32] = 7
+
+            self.assertIsInstance(Globals.counter, pc_literal)
+            self.assertIs(Globals.counter._pc_type, i32)
+            with self.assertRaisesRegex(TypeError, 'requires a compiled function or class static'):
+                alias_global('counter', i32(7))
+            with self.assertRaisesRegex(ValueError, 'duplicates its target name'):
+                alias_global('Globals.counter', Globals.counter)
     
     def test_decorator_preserves_metadata(self):
         """Test decorator can be applied to functions"""

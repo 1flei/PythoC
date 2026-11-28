@@ -45,6 +45,7 @@ from pythoc.python_entry import (
     pythoc_none_ref as none_ref,
     pythoc_install_runtime,
     pythoc_make_module,
+    pythoc_materialize_values as materialize_values,
     pythoc_release as release,
     pythoc_take_bool as take_bool,
     pythoc_take_f64 as take_f64,
@@ -263,6 +264,8 @@ def _entry(slots_n, count, bind_names, tail, *, args, kwnames, nargsf):
         i64(count),
         ptr[ptr[void]](ptr(slots)),
     ) != i32(0):
+        return ptr[void](0)
+    if materialize_values(ptr[ptr[void]](ptr(slots)), i64(count)) != i32(0):
         return ptr[void](0)
     tail
 

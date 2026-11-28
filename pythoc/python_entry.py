@@ -71,6 +71,10 @@ ModuleDef = struct[
     ptr[i8], ptr[i8], i64, ptr[void],
     ptr[void], ptr[void], ptr[void], ptr[void],
 ]
+BufferView = struct[
+    ptr[i8], ptr[void], i64, i64, i32, i32,
+    ptr[i8], ptr[i64], ptr[i64], ptr[i64], ptr[void],
+]
 
 
 @compile(linkage='internal')
@@ -243,6 +247,45 @@ def pythoc_unwrap(obj: ptr[void]) -> ptr[void]:
     if pythoc_py_type_id(obj) == i64(PyRuntime.literal_type):
         return pythoc_py_load(obj, i64(48))
     return obj
+
+
+@compile(linkage='internal')
+def pythoc_is_pending_value(obj: ptr[void]) -> i32:
+    if i64(obj) == i64(0) or pythoc_py_type_id(obj) != i64(PyRuntime.literal_type):
+        return i32(0)
+    return i32(i64(pythoc_py_load(obj, i64(64))) != i64(pythoc_none_ptr()))
+
+
+@compile(linkage='internal')
+def pythoc_materialize_value(obj: ptr[void]) -> i32:
+    """Finish converting a pending initial value into a Python literal."""
+    read: ptr[void] = PyObject_GetAttrString(obj, "_as_value")
+    if i64(read) == i64(0):
+        return i32(1)
+    value: ptr[void] = PyObject_CallNoArgs(read)
+    pythoc_release(read)
+    if i64(value) == i64(0):
+        return i32(1)
+    pythoc_release(value)
+    return i32(0)
+
+
+@compile(linkage='internal')
+def pythoc_own_value(obj: ptr[void]) -> ptr[void]:
+    if pythoc_is_pending_value(obj) != i32(0) and pythoc_materialize_value(obj) != i32(0):
+        return ptr[void](0)
+    return pythoc_own(obj)
+
+
+@compile
+def pythoc_materialize_values(slots: ptr[ptr[void]], count: i64) -> i32:
+    index: i64 = 0
+    while index < count:
+        obj = slots[index]
+        if pythoc_is_pending_value(obj) != i32(0) and pythoc_materialize_value(obj) != i32(0):
+            return i32(1)
+        index += i64(1)
+    return i32(0)
 
 
 @compile
@@ -444,12 +487,10 @@ def pythoc_take_ptr(obj: ptr[void]) -> i64:
 
 @compile
 def pythoc__buffer_data(obj: ptr[void]) -> i64:
-    view: array[i8, 80]
+    view: BufferView
     if PyObject_GetBuffer(obj, ptr[void](ptr(view)), i32(0)) != i32(0):
         return i64(0)
-    raw: ptr[i8] = ptr[i8](ptr(view))
-    slot: ptr[i64] = ptr[i64](raw)
-    addr: i64 = slot[0]
+    addr: i64 = i64(view[0])
     PyBuffer_Release(ptr[void](ptr(view)))
     return addr
 
@@ -572,8 +613,16 @@ def pythoc_fill_bytes(obj: ptr[void], dest: ptr[i8], n: i64) -> i32:
             src = PyByteArray_AsString(inner)
             size = PyByteArray_Size(inner)
         else:
-            pythoc_type_error("expected bytes")
-            return i32(1)
+            view: BufferView
+            if PyObject_GetBuffer(inner, ptr[void](ptr(view)), i32(0)) != i32(0):
+                return i32(1)
+            if view[2] < n:
+                PyBuffer_Release(ptr[void](ptr(view)))
+                pythoc_type_error("buffer too small")
+                return i32(1)
+            memcpy(dest, view[0], u64(n))
+            PyBuffer_Release(ptr[void](ptr(view)))
+            return i32(0)
     if size < n:
         pythoc_type_error("buffer too small")
         return i32(1)
@@ -600,16 +649,16 @@ def pythoc_field_item(src: ptr[void], index: i64, name: ptr[i8]) -> ptr[void]:
                 if pythoc_py_type_id(fields) == pythoc_dict_id():
                     got: ptr[void] = PyDict_GetItemString(fields, name)
                     if i64(got) != i64(0):
-                        return pythoc_own(got)
+                        return pythoc_own_value(got)
         return pythoc_field_item(pythoc_py_load(src, i64(48)), index, name)
     if pythoc_py_type_id(src) == pythoc_tuple_id():
         if index < PyTuple_Size(src):
-            return pythoc_own(PyTuple_GetItem(src, index))
+            return pythoc_own_value(PyTuple_GetItem(src, index))
         pythoc_type_error("not enough values")
         return ptr[void](0)
     if pythoc_py_type_id(src) == pythoc_list_id():
         if index < PyList_Size(src):
-            return pythoc_own(PyList_GetItem(src, index))
+            return pythoc_own_value(PyList_GetItem(src, index))
         pythoc_type_error("not enough values")
         return ptr[void](0)
     if pythoc_py_type_id(src) == pythoc_dict_id():
@@ -617,8 +666,12 @@ def pythoc_field_item(src: ptr[void], index: i64, name: ptr[i8]) -> ptr[void]:
         if i64(got) == i64(0):
             pythoc_type_error("missing field")
             return ptr[void](0)
-        return pythoc_own(got)
-    return PyObject_GetAttrString(src, name)
+        return pythoc_own_value(got)
+    field: ptr[void] = PyObject_GetAttrString(src, name)
+    if pythoc_is_pending_value(field) != i32(0) and pythoc_materialize_value(field) != i32(0):
+        pythoc_release(field)
+        return ptr[void](0)
+    return field
 
 
 @compile
@@ -639,6 +692,10 @@ def pythoc_box_new(type_name: ptr[i8]) -> ptr[void]:
     pythoc_py_store(obj, i64(24), blank)
     Py_IncRef(blank)
     pythoc_py_store(obj, i64(16), blank)
+    Py_IncRef(blank)
+    pythoc_py_store(obj, i64(56), blank)
+    Py_IncRef(blank)
+    pythoc_py_store(obj, i64(64), blank)
     return obj
 
 
@@ -721,7 +778,7 @@ def pythoc_box_wide(src: ptr[i8], is_signed: i32, type_name: ptr[i8]) -> ptr[voi
 def _check_literal_layout():
     """Pin the pc_literal instance-slot offsets the compiled helpers use.
 
-    ``unwrap``/``box_new`` read ``_value`` at byte offset 48 of the
+    ``unwrap`` and ``box_new`` use the payload at byte offset 48 of the
     object.  That offset is an artifact of how CPython lays out
     ``pc_literal.__slots__`` members; a silent reorder would corrupt
     every boundary crossing, so verify it eagerly at import time.
@@ -735,7 +792,9 @@ def _check_literal_layout():
         (24, '_field_names'),
         (32, '_fields'),
         (40, '_pc_type'),
-        (48, '_value'),
+        (48, '_raw_value'),
+        (56, '_symbol_origin'),
+        (64, '_value_loader'),
     )
     probe = pc_literal(0, None)
     base = id(probe)

@@ -238,6 +238,24 @@ class OutputManager:
                 if wrapper not in group['wrappers']:
                     group['wrappers'].append(wrapper)
 
+    def register_global_alias(self, group_key, name, target, linkage, visibility, node):
+        from hashlib import sha256
+        from ..logger import logger
+
+        with self._state_lock:
+            group = self._all_groups[group_key]
+            aliases = group.setdefault('global_aliases', {})
+            properties = (target, linkage, visibility)
+            if name in aliases:
+                if aliases[name][:3] == properties:
+                    return
+                logger.error(f'Duplicate definition of global alias {name!r}',
+                             node=node, exc_type=ValueError)
+            self._reject_if_flushed(group_key)
+            aliases[name] = (*properties, node)
+            digest = sha256(repr((name, *properties)).encode()).hexdigest()
+            group.setdefault('_ast_content_hashes', []).append(digest)
+
     def get_group_wrappers(self, group_key):
         """Return persistent wrapper inventory for a group."""
         with self._state_lock:
@@ -404,6 +422,23 @@ class OutputManager:
         compiled_symbols = set(deps.compiled_symbols)
         group['compiled_symbols'] = compiled_symbols
         return compiled_symbols
+
+    def find_symbol_group(self, symbol, loaded_libraries):
+        """Find a materialized definition, preferring an already loaded group."""
+        with self._state_lock:
+            groups = [(key, group) for key, group in self._all_groups.items()
+                      if key in self._flushed_groups]
+        fallback = None
+        for group_key, group in groups:
+            if group.get('compilation_failed', False):
+                continue
+            if symbol not in self._get_cached_compiled_symbols(group_key, group):
+                continue
+            if group['so_file'] in loaded_libraries:
+                return group
+            if fallback is None:
+                fallback = group
+        return fallback
 
     def _cached_object_covers_pending_symbols(self, group_key, group):
         """Check whether cached object metadata covers all currently pending defs."""
@@ -633,7 +668,7 @@ class OutputManager:
         # same source_file/user_globals so that imports resolve
         # consistently.
         cached = self._cached_compilations.get(group_key, [])
-        if not cached and not group.get('static_classes'):
+        if not cached and not group.get('static_members'):
             raise KeyError(
                 f"group {group_key!r} has neither in-memory IR nor "
                 f"cached compilation callbacks"
@@ -655,6 +690,7 @@ class OutputManager:
         for callback, _func_info in cached:
             callback(scratch)
 
+        self._lower_global_aliases(scratch, group)
         if not scratch.verify_module():
             raise RuntimeError(
                 f"in-memory IR materialisation failed verification "
@@ -817,6 +853,11 @@ class OutputManager:
                 if effect_deps:
                     group_effect_deps |= effect_deps
 
+        aliases = self._lower_global_aliases(compiler, group)
+        result.compiled_symbols.update(aliases)
+        result.compiled_symbols.update(getattr(compiler.module, '_pc_storage_readers', ()))
+        result.compiled_count += len(aliases)
+
         # Declare the group's effect usage on its EffectGraph node exactly
         # once, now that every function of the group has been compiled.
         # Before this point has_effects_declared is False and callers stay
@@ -831,11 +872,20 @@ class OutputManager:
 
     @staticmethod
     def _lower_static_definitions(compiler, group_key, group):
-        owners = group.get('static_classes')
-        if not owners:
+        definitions = group.get('static_members')
+        if not definitions:
             return ()
         from ..decorators.class_statics import emit_static_definitions
-        return emit_static_definitions(compiler, group_key, owners)
+        return emit_static_definitions(compiler, group_key, definitions)
+
+    @staticmethod
+    def _lower_global_aliases(compiler, group):
+        from ..ir_helpers import define_native_alias
+
+        aliases = group.get('global_aliases', {})
+        for name, (target, linkage, visibility, node) in aliases.items():
+            define_native_alias(compiler.module, name, target, linkage, visibility, node)
+        return aliases
     
     def _group_object_cache_hit(self, group_key, group) -> bool:
         """Return whether the current object artifact covers pending work."""
@@ -969,7 +1019,7 @@ class OutputManager:
         if config.save_unopt_ir:
             unopt_ir_file = group['ir_file'].replace('.ll', '.unopt.ll')
             with open(unopt_ir_file, 'w') as f:
-                f.write(str(compiler.module))
+                f.write(compiler.get_unoptimized_ir())
 
         opt_level = int(config.opt_level)
         compiler.optimize_module(optimization_level=opt_level)
@@ -1031,7 +1081,8 @@ class OutputManager:
                 if compile_result.compiled_count == 0:
                     return _GroupObjectTaskResult(group_key, group, 'empty')
 
-                if not (group.get('wrappers') or group.get('static_classes')):
+                if not (group.get('wrappers') or group.get('static_members')
+                        or group.get('global_aliases')):
                     return _GroupObjectTaskResult(group_key, group, None)
 
                 self._publish_group_object(group_key, group, compile_result)
@@ -1104,7 +1155,8 @@ class OutputManager:
             if compile_result.compiled_count == 0:
                 return _CodegenTaskResult(group_key, group, 'empty')
 
-            if not (group.get('wrappers') or group.get('static_classes')):
+            if not (group.get('wrappers') or group.get('static_members')
+                    or group.get('global_aliases')):
                 return _CodegenTaskResult(group_key, group, None)
 
             return _CodegenTaskResult(group_key, group, 'compiled', compile_result)

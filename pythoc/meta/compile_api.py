@@ -55,7 +55,6 @@ def compile_ast(
     group_key=None,
     copy_ast=True,
     debug=False,
-    _native_name=None,
 ):
     """Compile an ast.FunctionDef through the standard @compile lifecycle.
 
@@ -175,7 +174,7 @@ def compile_ast(
     definition_context = capture_compile_context(effect_suffix, _effect_override_names)
 
     # Build mangled name
-    actual_func_name = _native_name if _native_name is not None else func_name
+    actual_func_name = func_name
     suffix_parts = []
     if compile_suffix:
         suffix_parts.append(compile_suffix)
@@ -361,7 +360,6 @@ def compile_ast(
             return_type=return_type_hint, user_globals=st.captured_symbols,
             suffix=st.compile_suffix, attrs=fn_attrs, linkage=linkage,
             visibility=visibility,
-            _native_name=_native_name,
             source_file=st.source_file, source_code=source_code, start_line=start_line,
             effect_suffix=effect_key, effect_scope=scope,
             _effect_override_names=override_names)

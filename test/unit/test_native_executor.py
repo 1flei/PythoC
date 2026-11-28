@@ -69,7 +69,7 @@ class TestMultiSOExecutor(unittest.TestCase):
             return_value=None,
         ), patch.object(
             executor,
-            "_get_dependencies",
+            "_get_library_dependencies",
             return_value=[],
         ), patch(
             "pythoc.native_executor.BuildCache.check_so_needs_relink",

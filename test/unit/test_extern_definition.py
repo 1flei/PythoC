@@ -3,7 +3,7 @@
 import ctypes
 import unittest
 
-from llvmlite import ir
+from llvmlite import binding, ir
 
 from pythoc import extern, f16, f32, i24, i32, i64, i128, struct, u8, u64
 from pythoc.builder import LLVMBuilder
@@ -38,6 +38,24 @@ def pair_declared(value: Pair) -> Pair:
 
 
 class TestExternDefinition(unittest.TestCase):
+    def test_global_alias_completes_the_matching_declaration(self):
+        from pythoc.ir_helpers import declare_native_global, define_native_alias, render_native_module
+
+        module = ir.Module()
+        value_type = ir.IntType(32)
+        storage, _ = declare_native_global(module, value_type, 'Owner.counter', True, None)
+        storage.linkage = 'weak_odr'
+        storage.initializer = ir.Constant(value_type, 7)
+        view, _ = declare_native_global(module, value_type, 'counter', True, None,
+                                        weak=True, visibility='hidden')
+        self.assertIn('extern_weak hidden thread_local global i32', str(view))
+        define_native_alias(module, 'counter', storage.name, 'weak', 'hidden', None)
+
+        self.assertIs(module.globals['counter'], view)
+        text = render_native_module(module)
+        self.assertIn(f'"counter" = weak hidden thread_local alias i32, i32* {storage.get_reference()}', text)
+        binding.parse_assembly(text).verify()
+
     def test_declaration_attributes_are_lowered(self):
         @extern(lib="c", name="saved_context", attrs={"returns_twice"})
         def saved_context() -> i32:
