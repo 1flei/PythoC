@@ -647,6 +647,13 @@ def contains_refinement_storage(source):
     return _contains_storage(source, '_is_refined')
 
 
+def contains_wide_integer_storage(source):
+    """Find integers wider than 64 bits among the fields passed by value."""
+    return _contains_storage(
+        source, lambda typ: getattr(typ, '_is_integer', False) and typ._bit_width > 64,
+    )
+
+
 def validate_static_storage(pc_type, node, *, zero_initialized=False):
     """Apply the same storage admission to local and class static members."""
     from .builtin_entities.types import void

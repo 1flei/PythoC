@@ -303,25 +303,21 @@ def stderr_write() -> i32:
 # ============================================================
 
 class TestInt128(unittest.TestCase):
-    # i128/u128 cross the FFI boundary through pointer-based trampolines
-    # ("<symbol>$pffi"), which marshal identically on every platform; the
-    # aggregate-ABI pitfalls (SysV even-register pairs, Win64 hidden
-    # references) never reach ctypes.
-    def test_ffi_roundtrip(self):
+    def test_python_roundtrip(self):
         a = (1 << 70) + 5
         b = (1 << 70) + 7
         self.assertEqual(int(i128_add(a, b)), (1 << 71) + 12)
 
-    def test_ffi_negative_result(self):
+    def test_python_negative_result(self):
         self.assertEqual(int(i128_sub_negative(5, 1 << 70)), 5 - (1 << 70))
 
-    def test_ffi_u128_shift(self):
+    def test_python_u128_shift(self):
         self.assertEqual(int(u128_shr(1 << 100, 3)), 1 << 97)
 
-    def test_ffi_mixed_positions(self):
+    def test_python_mixed_positions(self):
         self.assertEqual(int(i128_mixed_pos(3, 1 << 70)), (1 << 70) + 3)
 
-    def test_ffi_two_wide_args(self):
+    def test_python_two_wide_args(self):
         a = (1 << 100) + 9
         b = (1 << 100) + 1
         self.assertEqual(int(u128_two_wide(a, 2, b)), ((a + b) >> 2))

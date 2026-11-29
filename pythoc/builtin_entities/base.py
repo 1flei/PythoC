@@ -15,15 +15,10 @@ from ..source import SourceLocation
 
 
 class _Int128Struct(ctypes.Structure):
-    """FFI buffer layout for >64-bit integers (no scalar ctypes equivalent).
+    """Memory layout for a 128-bit integer stored in a ctypes buffer.
 
     Little-endian layout: lo holds bits 0..63, hi holds bits 64..127.
-    This is the marshalling buffer shape; values normally cross the FFI
-    boundary through the pointer-based "<symbol>$pffi" trampolines emitted
-    per module, which marshal identically on every platform.  Passing this
-    struct BY VALUE through ctypes (the legacy fallback for objects compiled
-    before trampolines existed) follows the SysV/AArch64 register-pair ABI
-    only -- it is not ABI-correct on Windows x64.
+    A C call uses the scalar type's own ABI.
     """
     _fields_ = [("lo", ctypes.c_uint64), ("hi", ctypes.c_uint64)]
 
@@ -231,9 +226,7 @@ class BuiltinType(BuiltinEntity):
                 elif size <= 8:
                     return ctypes.c_int64
                 else:
-                    # >64-bit integers have no scalar ctypes type; the
-                    # two-uint64 struct captures the register pair so the
-                    # full value crosses the FFI boundary.
+                    # Use a buffer to represent wide integers in memory.
                     return _Int128Struct
             else:
                 if size == 1:

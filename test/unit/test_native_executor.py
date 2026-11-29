@@ -2,6 +2,7 @@
 Unit tests for native executor caching behavior.
 """
 
+import ctypes
 import json
 import os
 import tempfile
@@ -9,8 +10,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pythoc import i128, ptr, struct
 from pythoc.native_executor import MultiSOExecutor
 from pythoc.build.deps import DEPS_VERSION
+from pythoc.logger import logger
+from pythoc.source import SourceLocation
 from pythoc.utils.link_utils import get_shared_lib_extension
 
 
@@ -48,6 +52,19 @@ class TestMultiSOExecutor(unittest.TestCase):
             result = executor.execute_function(wrapper)
 
         self.assertEqual(result, "cached_wrapper")
+
+    def test_ctypes_accepts_pointers_to_wide_storage(self):
+        executor = MultiSOExecutor()
+        node = SourceLocation(__file__, 1)
+        self.assertIs(executor._pc_type_to_ctypes(ptr[i128], node), ctypes.c_void_p)
+
+    def test_ctypes_rejects_wide_storage_passed_by_value(self):
+        executor = MultiSOExecutor()
+        node = SourceLocation(__file__, 1)
+        for value_type in (i128, struct[i128]):
+            with self.subTest(value_type=value_type), patch.object(logger, 'raise_on_error', True):
+                with self.assertRaisesRegex(TypeError, 'integer wider than 64 bits'):
+                    executor._pc_type_to_ctypes(value_type, node)
 
     def test_relink_clears_cached_functions_for_same_library(self):
         """Re-linking should invalidate every cached function from that .so."""

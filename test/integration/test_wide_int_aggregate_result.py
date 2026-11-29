@@ -1,8 +1,11 @@
 """Wide integer arguments compose with indirect aggregate and void returns."""
 
 import unittest
+from unittest.mock import patch
 
-from pythoc import compile, i64, i128, ptr
+from pythoc import compile, i8, i64, i128, ptr
+from pythoc.logger import logger
+from pythoc.native_executor import get_multi_so_executor
 
 
 @compile
@@ -32,6 +35,16 @@ def combine(value: i128, item: Record) -> Record:
 
 
 @compile
+def wide_identity(value: i128) -> i128:
+    return value
+
+
+@compile
+def wide_narrow(value: i128) -> i8:
+    return i8(value)
+
+
+@compile
 def native_caller() -> i64:
     result = make_record((i128(3) << 80) + 7, 9)
     observed: i64 = 0
@@ -42,6 +55,7 @@ def native_caller() -> i64:
 class WideAggregateResultTest(unittest.TestCase):
     def test_python_to_native_aggregate_result(self):
         result = make_record((3 << 80) + 7, 9)
+        self.assertTrue(make_record.is_fast_bound())
         self.assertEqual(result.low, 7)
         self.assertEqual(result.high, 3 << 16)
         self.assertEqual(result.bias, 9)
@@ -61,6 +75,23 @@ class WideAggregateResultTest(unittest.TestCase):
         self.assertEqual(result.low, 16)
         self.assertEqual(result.high, 5)
         self.assertEqual(result.bias, 11)
+
+    def test_vectorcall_uses_the_original_native_symbol(self):
+        value = -((1 << 100) + 7)
+        self.assertEqual(wide_identity(value), value)
+        self.assertEqual(wide_narrow(value), -7)
+        self.assertTrue(wide_identity.is_fast_bound())
+
+        executor = get_multi_so_executor()
+        binding = wide_identity._binding
+        library = executor.loaded_libs[binding.so_file]
+        symbol = binding.actual_func_name
+        self.assertTrue(hasattr(library, symbol))
+        self.assertFalse(hasattr(library, symbol + '$pffi'))
+
+        with patch.object(logger, 'raise_on_error', True):
+            with self.assertRaisesRegex(TypeError, 'integer wider than 64 bits'):
+                executor.execute_function(wide_identity)
 
 
 if __name__ == '__main__':

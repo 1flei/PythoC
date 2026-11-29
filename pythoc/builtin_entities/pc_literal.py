@@ -533,8 +533,7 @@ class pc_literal:
             return param_type(*vals)
 
         if _is_integer(self._pc_type) or _is_bool_type(self._pc_type):
-            # >64-bit integers pass as a two-uint64 struct; param_type is
-            # the _Int128Struct-derived class from get_ctypes_type().
+            # Pack a wide integer into its two-word memory buffer.
             if issubclass(param_type, ct.Structure) \
                     and hasattr(param_type, '_fields_') \
                     and len(param_type._fields_) == 2 \

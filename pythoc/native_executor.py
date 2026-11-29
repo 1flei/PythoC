@@ -613,50 +613,12 @@ class MultiSOExecutor:
                     continue
             return None
 
-        from .builtin_entities.base import _Int128Struct
-        wide_param = [pt is _Int128Struct for pt in real_param_types]
-        wide_return = return_type is _Int128Struct
-
-        # >64-bit integers (i128/u128) cannot cross ctypes/libffi with their
-        # platform ABI (register-pair alignment on SysV/AArch64, hidden
-        # references on Windows x64).  Compiled modules carry a pointer-based
-        # trampoline "<symbol>$pffi" for such signatures; prefer it.  The
-        # legacy struct-carrier path below remains for objects compiled
-        # before trampolines existed (stale build cache).
-        use_trampoline = any(wide_param) or wide_return
-        native_func = None
-        trampoline = False
-        if use_trampoline:
-            native_func = _find_symbol(func_name + "$pffi")
-            trampoline = native_func is not None
-            if not trampoline:
-                logger.warning(
-                    f"Function {func_name} has >64-bit integer signature but "
-                    f"no FFI trampoline was found (stale build cache?); "
-                    f"falling back to the struct carrier, which is only "
-                    f"ABI-correct on SysV/AArch64 aligned shapes (NOT on "
-                    f"Windows)",
-                    node=None,
-                )
+        native_func = _find_symbol(func_name)
         if native_func is None:
-            native_func = _find_symbol(func_name)
-            if native_func is None:
-                raise RuntimeError(f"Function {func_name} not found in any loaded library")
+            raise RuntimeError(f"Function {func_name} not found in any loaded library")
 
-        # Set function signature (only real types)
-        if trampoline:
-            tramp_argtypes = [
-                ctypes.c_void_p if wide else pt
-                for pt, wide in zip(real_param_types, wide_param)
-            ]
-            if wide_return:
-                # Leading out-pointer for the wide return value.
-                tramp_argtypes = [ctypes.c_void_p] + tramp_argtypes
-            native_func.argtypes = tramp_argtypes
-            native_func.restype = None if wide_return else return_type
-        else:
-            native_func.restype = return_type
-            native_func.argtypes = real_param_types
+        native_func.argtypes = real_param_types
+        native_func.restype = return_type
 
         # Create wrapper that filters out linear args
         def wrapper(*args):
@@ -664,34 +626,9 @@ class MultiSOExecutor:
             filtered_args = [args[i] for i in real_param_indices if i < len(args)]
 
             c_args = []
-            out_buf = None
-            if trampoline and wide_return:
-                out_buf = _Int128Struct()
-                c_args.append(ctypes.byref(out_buf))
-            for arg, param_type, wide in zip(filtered_args, real_param_types, wide_param):
-                if trampoline and wide:
-                    # Trampoline wide params are pointers to a 16-byte
-                    # little-endian buffer holding the value.
-                    v = int(arg)
-                    if v < 0:
-                        v += 1 << 128
-                    buf = _Int128Struct(v & 0xFFFFFFFFFFFFFFFF, v >> 64)
-                    # byref keeps buf alive for the duration of the call.
-                    c_args.append(ctypes.byref(buf))
-                # pc_literal carries its own conversion (handles scalar,
-                # pointer, and live-struct cases including c_void_p).
-                elif hasattr(arg, '_to_ctypes'):
+            for arg, param_type in zip(filtered_args, real_param_types):
+                if hasattr(arg, '_to_ctypes'):
                     c_args.append(arg._to_ctypes(param_type))
-                elif (isinstance(arg, int)
-                        and isinstance(param_type, type)
-                        and issubclass(param_type, ctypes.Structure)
-                        and [f[0] for f in param_type._fields_] == ['lo', 'hi']):
-                    # Legacy path: >64-bit integer passed as the two-uint64
-                    # carrier by value; a bare int would only fill the low word.
-                    v = arg
-                    if v < 0:
-                        v += 1 << 128
-                    c_args.append(param_type(v & 0xFFFFFFFFFFFFFFFF, v >> 64))
                 elif param_type == ctypes.c_void_p:
                     if isinstance(arg, int):
                         c_args.append(arg)
@@ -706,9 +643,6 @@ class MultiSOExecutor:
 
             result = native_func(*c_args)
 
-            if trampoline and wide_return:
-                from .builtin_entities.pc_literal import pc_literal
-                return pc_literal._from_ctypes_result(out_buf, return_pc_type)
             if return_type is None:
                 return None
             if return_pc_type is not None:
@@ -733,16 +667,19 @@ class MultiSOExecutor:
             func_info = getattr(wrapper, '_func_info', None)
         
         if func_info:
-            return_type = self._pc_type_to_ctypes(func_info.return_type_hint)
-            param_types = [
-                self._pc_type_to_ctypes(func_info.param_type_hints.get(name))
-                for name in func_info.param_names
-            ]
+            nodes = func_info.annotation_nodes()
+            with logger.at_node(func_info.ast_node, source=func_info.diagnostic_source):
+                return_type = self._pc_type_to_ctypes(
+                    func_info.return_type_hint, nodes.get('return'))
+                param_types = [
+                    self._pc_type_to_ctypes(func_info.param_type_hints.get(name), nodes.get(name))
+                    for name in func_info.param_names
+                ]
             return (return_type, param_types, func_info.return_type_hint)
         
         return None
     
-    def _pc_type_to_ctypes(self, pc_type) -> Any:
+    def _pc_type_to_ctypes(self, pc_type, node) -> Any:
         """Convert pythoc type to ctypes type.
         
         All pythoc types should implement get_ctypes_type() method.
@@ -750,6 +687,14 @@ class MultiSOExecutor:
         """
         if pc_type is None:
             return None
+
+        from .type_descriptor import contains_wide_integer_storage
+        if contains_wide_integer_storage(pc_type):
+            logger.error(
+                f"ctypes cannot pass or return '{pc_type.get_name()}' by value through the C ABI "
+                "because it contains an integer wider than 64 bits",
+                node=node, exc_type=TypeError,
+            )
 
         if hasattr(pc_type, 'get_size_bytes'):
             try:

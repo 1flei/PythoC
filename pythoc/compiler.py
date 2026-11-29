@@ -4,7 +4,6 @@ Enhanced version with modular architecture and comprehensive functionality
 """
 
 import ast
-import copy
 import sys
 from dataclasses import dataclass
 from typing import Any, Dict, List
@@ -14,6 +13,7 @@ from .type_resolver import TypeResolver
 from .logger import logger
 from .source import SourceLocation
 from .config import config
+from .debug_info import DebugInfoBuilder, MetadataModule
 from .optimization import optimize_ir
 from .ir_helpers import initialize_storage, render_native_module
 from .target_layout import (
@@ -23,109 +23,6 @@ from .target_layout import (
     get_target_machine,
     target_machine_identity,
 )
-
-
-class _FFIReturnAttributedCall(ir.instructions.CallInstr):
-    """Serialize call-site return attributes missing from llvmlite's call API."""
-
-    def __init__(self, *args, return_attributes, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.return_attributes = copy.copy(return_attributes)
-
-    def _descr(self, buf, add_metadata):
-        rendered = []
-        super()._descr(rendered, add_metadata)
-        if not self.return_attributes:
-            buf.extend(rendered)
-            return
-        prefix = self.opname + ' '
-        if self.cconv:
-            prefix += self.cconv + ' '
-        # Delegate argument, function-attribute and metadata formatting to
-        # llvmlite. The extension owns only the return-attribute position.
-        assert rendered[0].startswith(prefix)
-        attributes = ' '.join(self.return_attributes._to_list(self.type))
-        buf.append(prefix + attributes + ' ' + rendered[0][len(prefix):])
-        buf.extend(rendered[1:])
-
-
-def _emit_wide_int_ffi_trampoline(module, llvm_function):
-    """Emit a pointer-based FFI trampoline for >64-bit integer signatures.
-
-    ctypes/libffi cannot express the platform ABI of i128 correctly:
-    SysV/AArch64 pass i128 arguments in *aligned even-odd register pairs*
-    (a plain two-uint64 struct gets consecutive registers instead), and
-    Windows x64 moves 16-byte aggregates through hidden references.  The
-    trampoline sidesteps aggregate ABIs entirely: every >64-bit integer
-    parameter becomes a pointer to a 16-byte buffer, and a >64-bit integer
-    return becomes a leading out-pointer with void return.  Pointers marshal
-    identically on every platform, so the Python side needs only c_void_p.
-
-    The real symbol keeps its exact C ABI (in-module callers, AOT exports
-    and C interop are unaffected).  The trampoline is named
-    ``<symbol>$pffi`` and is looked up by native_executor only when the
-    ctypes-visible signature contains a >64-bit integer.
-    """
-    ftype = llvm_function.function_type
-    if ftype.var_arg:
-        return
-
-    def _is_wide(ty):
-        return isinstance(ty, ir.IntType) and ty.width > 64
-
-    if not any(_is_wide(t) for t in ftype.args) and not _is_wide(ftype.return_type):
-        return
-
-    tramp_name = llvm_function.name + "$pffi"
-    try:
-        module.get_global(tramp_name)
-        return  # already emitted
-    except KeyError:
-        pass
-
-    wide_return = _is_wide(ftype.return_type)
-    tramp_param_types = []
-    for arg_ty in ftype.args:
-        tramp_param_types.append(
-            ir.PointerType(arg_ty) if _is_wide(arg_ty) else arg_ty)
-    if wide_return:
-        tramp_param_types.insert(0, ir.PointerType(ftype.return_type))
-    tramp_ret = ir.VoidType() if wide_return else ftype.return_type
-
-    tramp = ir.Function(
-        module, ir.FunctionType(tramp_ret, tramp_param_types), tramp_name)
-    arg_offset = 1 if wide_return else 0
-    if not wide_return:
-        tramp.return_value.attributes = copy.copy(
-            llvm_function.return_value.attributes)
-    for index, source in enumerate(llvm_function.args):
-        if not _is_wide(source.type):
-            tramp.args[index + arg_offset].attributes = copy.copy(source.attributes)
-    builder = ir.IRBuilder(tramp.append_basic_block('entry'))
-    call_args = []
-    for i, arg_ty in enumerate(ftype.args):
-        arg = tramp.args[i + arg_offset]
-        if _is_wide(arg_ty):
-            # Trampoline params are PointerType(arg_ty), so the loaded
-            # type is inferred from the pointer.
-            call_args.append(builder.load(arg))
-        else:
-            call_args.append(arg)
-    result = _FFIReturnAttributedCall(
-        builder.block, llvm_function, call_args,
-        return_attributes=llvm_function.return_value.attributes)
-    builder._insert(result)
-    result.arg_attributes = {
-        index: copy.copy(arg.attributes)
-        for index, arg in enumerate(llvm_function.args)
-    }
-    if wide_return:
-        builder.store(result, tramp.args[0])
-    if isinstance(tramp_ret, ir.VoidType):
-        builder.ret_void()
-    else:
-        builder.ret(result)
-from .debug_info import DebugInfoBuilder, MetadataModule
 
 # Initialize LLVM
 # llvmlite 0.45+ auto-initializes core; calling initialize() raises RuntimeError.
@@ -650,8 +547,6 @@ class LLVMCompiler:
             if func_info is not None:
                 func_info.llvm_function = llvm_function
                 func_info.is_compiled = True
-
-        _emit_wide_int_ffi_trampoline(self.module, llvm_function)
 
         self.compiled_functions.append(llvm_function)
         return llvm_function

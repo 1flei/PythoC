@@ -4,11 +4,19 @@ import os
 import subprocess
 import sys
 
-from pythoc import alias_global, compile, compile_to_executable, compile_to_python_extension, i32, i64, static
+from pythoc import (
+    alias_global, compile, compile_to_executable, compile_to_python_extension,
+    i32, i64, i128, static,
+)
 
 
 @compile
 def add(a: i64, b: i64) -> i64:
+    return a + b
+
+
+@compile
+def add_wide(a: i128, b: i128) -> i128:
     return a + b
 
 
@@ -32,7 +40,8 @@ def update_counter(value: i64) -> i64:
 
 @compile
 def main() -> i32:
-    return 0 if add(20, 22) == 42 else 1
+    wide = i128(1) << 100
+    return 0 if add(20, 22) == 42 and add_wide(wide, i128(42)) == wide + 42 else 1
 
 
 def run_checks():
@@ -41,6 +50,8 @@ def run_checks():
             raise SystemExit('installed adapter was not bound at import')
         if add(20, 22) != 42:
             raise SystemExit('installed adapter returned the wrong result')
+        if not add_wide.is_fast_bound() or add_wide(1 << 100, 42) != (1 << 100) + 42:
+            raise SystemExit('installed adapter failed to call the native wide-integer function')
         if not custom_abs.is_fast_bound() or custom_abs(-6) != 42:
             raise SystemExit('installed adapter did not call the PythoC abs')
         initial_counter = Storage.counter
@@ -89,6 +100,7 @@ def run_checks():
         if any(
             name.startswith('PyInit_')
             or name.startswith('pythoc_pyadapter_')
+            or name.endswith('$pffi')
             for name in native_symbols
         ):
             raise SystemExit(
@@ -98,7 +110,7 @@ def run_checks():
             raise SystemExit('native executable is missing the kernel symbol')
 
     compile_to_python_extension(
-        add, custom_abs, update_counter,
+        add, add_wide, custom_abs, update_counter,
         output_path=os.path.join(out_dir, '_pythoc_native'),
         module_name='_pythoc_native',
     )

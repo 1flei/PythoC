@@ -130,16 +130,8 @@ def bind_development_callable(wrapper) -> None:
 def _build_development_group(wrapper, current_spec):
     from .native_executor import get_multi_so_executor
 
-    executor = get_multi_so_executor()
-    native = executor.execute_function(wrapper)
-    symbol = current_spec['symbol']
-    kernel = getattr(native, '_pythoc_kernel_lib', None)
-    if kernel is None:
-        kernel = executor.loaded_libs.get(wrapper._binding.so_file)
-    if kernel is None:
-        raise RuntimeError(
-            'PythoC kernel was not loaded for {}'.format(symbol)
-        )
+    binding = wrapper._binding
+    kernel = get_multi_so_executor().load_group(binding.source_file, binding.so_file)
     entries = _development_group_entries(wrapper, current_spec)
     specs = [entry_spec for _entry, entry_spec in entries]
     adapter_path = _development_adapter_path(wrapper, specs)
