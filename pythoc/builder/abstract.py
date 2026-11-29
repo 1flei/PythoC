@@ -439,12 +439,12 @@ class AbstractBuilder(ABC):
         pass
 
     @abstractmethod
-    def va_arg(self, va_list_ptr: Any, target_type: Any, name: str = "") -> Any:
+    def va_arg(self, va_list_ptr: Any, pc_type: Any, name: str = "") -> Any:
         """Read the next argument from a va_list.
 
         Args:
             va_list_ptr: i8* pointer returned by va_start.
-            target_type: LLVM type to read.
+            pc_type: PythoC type to read.
             name: Optional SSA name.
 
         Returns:

@@ -85,8 +85,8 @@ class VAArgLowering(ABC):
         """Emit va_start. Returns an i8* pointer to the va_list storage."""
 
     @abstractmethod
-    def emit_va_arg(self, builder, va_list_ptr, target_type, name="") -> Any:
-        """Emit va_arg. Returns the loaded value of *target_type*."""
+    def emit_va_arg(self, builder, va_list_ptr, pc_type, name="") -> Any:
+        """Emit va_arg. Returns the loaded value of *pc_type*."""
 
     def emit_va_end(self, builder, va_list_ptr) -> None:
         """Emit va_end. Default implementation calls llvm.va_end."""
@@ -116,7 +116,8 @@ class VoidPtrVAArgLowering(VAArgLowering):
         _call_va_start(builder, ap)
         return ap
 
-    def emit_va_arg(self, builder, va_list_ptr, target_type, name="") -> Any:
+    def emit_va_arg(self, builder, va_list_ptr, pc_type, name="") -> Any:
+        target_type = pc_type.get_llvm_type(builder.module.context)
         slot_size = self.SLOT_SIZE
 
         # Load current arg pointer
@@ -164,11 +165,10 @@ class X86_64SysVVAArgLowering(VAArgLowering):
 
     GP args live at reg_save_area + gp_offset  (6 regs, 0..47)
     FP args live at reg_save_area + fp_offset  (8 regs, 48..175)
-    Scalar stack arguments live at overflow_arg_area. On x87 the stack
+    Stack arguments live at overflow_arg_area. On x87 the stack
     argument occupies a sixteen-byte slot with sixteen-byte alignment.
 
-    Replicates clang's ``X86_64ABIInfo::EmitVAArg`` (simplified for scalar
-    types that pythoc currently supports: integers, floats, pointers).
+    Register and memory carriers use the same classification as ordinary calls.
     """
 
     # va_list struct layout
@@ -185,24 +185,90 @@ class X86_64SysVVAArgLowering(VAArgLowering):
         _call_va_start(builder, ap)
         return ap
 
-    def emit_va_arg(self, builder, va_list_ptr, target_type, name="") -> Any:
-        # Get pointer to the first element of the [1 x struct] array.
-        va_list_struct_ptr = builder.bitcast(
-            va_list_ptr, ir.PointerType(self._va_list_tag))
+    def emit_va_arg(self, builder, va_list_ptr, pc_type, name="") -> Any:
+        from . import get_target_abi
+        from .coercion import unpack_coerced_parameter
 
-        if getattr(target_type, 'intrinsic_name', None) == 'f80':
-            return self._emit_stack_va_arg(builder, va_list_struct_ptr,
-                                           target_type, name, alignment=16, size=16)
-        is_fp = _is_fp_type(target_type)
+        abi = get_target_abi(builder.module.triple)
+        arg = abi.classify_argument_type(pc_type, builder.module.context)
+        target = arg.original_type
+        size = abi.get_type_size(target)
+        if not size:
+            return ir.Constant(target, None)
 
-        if is_fp:
-            return self._emit_fp_va_arg(builder, va_list_struct_ptr,
-                                        target_type, name)
-        return self._emit_gp_va_arg(builder, va_list_struct_ptr,
-                                    target_type, name)
+        cursor = builder.bitcast(va_list_ptr, self._va_list_tag.as_pointer())
+        size = (size + 7) & -8
+        alignment = max(8, abi.get_type_alignment(target))
+        if arg.is_indirect:
+            return self._emit_stack_va_arg(builder, cursor, target, name,
+                                           size=size, alignment=alignment)
+
+        carrier = arg.abi_type
+        split_carrier = abi.is_struct_type(carrier)
+        parts = carrier.elements if split_carrier else (carrier,)
+        registers = tuple(abi._required_registers(part) for part in parts)
+        strides = (8, 16)
+        gp_slots, sse_slots = map(sum, zip(*registers))
+        sizes = (gp_slots * strides[0], sse_slots * strides[1])
+        if not any(sizes):
+            return self._emit_stack_va_arg(builder, cursor, target, name,
+                                           size=size, alignment=alignment)
+
+        # Inspect both banks before consuming either. A mixed argument goes
+        # entirely on the stack if one bank cannot supply its part.
+        limits = (self.GP_MAX_OFFSET, self.FP_MAX_OFFSET)
+        zero = ir.Constant(_i32, 0)
+        offsets = {}
+        fits = ir.Constant(ir.IntType(1), 1)
+        for bank, (used, limit) in enumerate(zip(sizes, limits)):
+            if used:
+                slot = builder.gep(cursor, [zero, ir.Constant(_i32, bank)])
+                offset = builder.load(slot)
+                offsets[bank] = (slot, offset)
+                fits = builder.and_(fits, builder.icmp_unsigned(
+                    '<=', offset, ir.Constant(_i32, limit - used)))
+
+        function = builder.function
+        in_regs = function.append_basic_block('vaarg.registers')
+        on_stack = function.append_basic_block('vaarg.stack')
+        done = function.append_basic_block('vaarg.end')
+        builder.cbranch(fits, in_regs, on_stack)
+
+        builder.position_at_end(in_regs)
+        saved = builder.load(builder.gep(cursor, [zero, ir.Constant(_i32, 3)]))
+        consumed = [0, 0]
+        values = []
+        for part, (gp, sse) in zip(parts, registers):
+            bank = int(sse != 0)
+            offset = builder.add(offsets[bank][1], ir.Constant(_i32, consumed[bank]))
+            address = builder.gep(saved, [offset])
+            values.append(builder.load(builder.bitcast(address, part.as_pointer()), align=1))
+            consumed[bank] += (gp + sse) * strides[bank]
+        for bank, (slot, offset) in offsets.items():
+            builder.store(builder.add(offset, ir.Constant(_i32, sizes[bank])), slot)
+
+        value = values[0]
+        if split_carrier:
+            value = ir.Constant(carrier, ir.Undefined)
+            for index, part in enumerate(values):
+                value = builder.insert_value(value, part, index)
+        if arg.needs_coercion:
+            value = unpack_coerced_parameter(builder, value, target, carrier, is_byval=False)
+        builder.branch(done)
+
+        builder.position_at_end(on_stack)
+        stacked = self._emit_stack_va_arg(builder, cursor, target, name,
+                                          size=size, alignment=alignment)
+        builder.branch(done)
+
+        builder.position_at_end(done)
+        result = builder.phi(target, name=name or 'va.arg')
+        result.add_incoming(value, in_regs)
+        result.add_incoming(stacked, on_stack)
+        return result
 
     def _emit_stack_va_arg(self, builder, va_struct_ptr, target_type, name,
-                           *, alignment=8, size=8):
+                           *, alignment, size):
         overflow_p = builder.gep(
             va_struct_ptr, [ir.Constant(_i32, 0), ir.Constant(_i32, 2)],
             name="overflow_p")
@@ -219,110 +285,6 @@ class X86_64SysVVAArgLowering(VAArgLowering):
                                    name="new_overflow")
         builder.store(next_address, overflow_p)
         return value
-
-    def _emit_gp_va_arg(self, builder, va_struct_ptr, target_type, name):
-        """Emit va_arg for a GP-class type (int, pointer)."""
-        fn = builder.function
-
-        # Load gp_offset
-        gp_offset_p = builder.gep(
-            va_struct_ptr, [ir.Constant(_i32, 0), ir.Constant(_i32, 0)],
-            name="gp_offset_p")
-        gp_offset = builder.load(gp_offset_p, name="gp_offset")
-
-        # Check if arg fits in registers
-        fits = builder.icmp_unsigned(
-            "<=", gp_offset,
-            ir.Constant(_i32, self.GP_MAX_OFFSET - 8),
-            name="fits_in_gp")
-
-        in_reg_bb = fn.append_basic_block("vaarg.gp.in_reg")
-        in_mem_bb = fn.append_basic_block("vaarg.gp.in_mem")
-        end_bb = fn.append_basic_block("vaarg.gp.end")
-
-        builder.cbranch(fits, in_reg_bb, in_mem_bb)
-
-        # ---- in_reg path ----
-        builder.position_at_end(in_reg_bb)
-        reg_save = builder.load(
-            builder.gep(va_struct_ptr,
-                        [ir.Constant(_i32, 0), ir.Constant(_i32, 3)]),
-            name="reg_save_area")
-        reg_addr = builder.gep(reg_save, [gp_offset], name="reg_addr")
-        reg_val = builder.load(
-            builder.bitcast(reg_addr, ir.PointerType(target_type)),
-            name="reg_val")
-
-        # Update gp_offset
-        new_gp = builder.add(gp_offset, ir.Constant(_i32, 8))
-        builder.store(new_gp, gp_offset_p)
-        builder.branch(end_bb)
-        in_reg_final = builder.block
-
-        # ---- in_mem path ----
-        builder.position_at_end(in_mem_bb)
-        mem_val = self._emit_stack_va_arg(builder, va_struct_ptr, target_type, "mem_val")
-        builder.branch(end_bb)
-        in_mem_final = builder.block
-
-        # ---- merge ----
-        builder.position_at_end(end_bb)
-        phi = builder.phi(target_type, name=name or "va.arg")
-        phi.add_incoming(reg_val, in_reg_final)
-        phi.add_incoming(mem_val, in_mem_final)
-        return phi
-
-    def _emit_fp_va_arg(self, builder, va_struct_ptr, target_type, name):
-        """Emit va_arg for an SSE-class type (float, double)."""
-        fn = builder.function
-
-        # Load fp_offset
-        fp_offset_p = builder.gep(
-            va_struct_ptr, [ir.Constant(_i32, 0), ir.Constant(_i32, 1)],
-            name="fp_offset_p")
-        fp_offset = builder.load(fp_offset_p, name="fp_offset")
-
-        fits = builder.icmp_unsigned(
-            "<=", fp_offset,
-            ir.Constant(_i32, self.FP_MAX_OFFSET - 16),
-            name="fits_in_fp")
-
-        in_reg_bb = fn.append_basic_block("vaarg.fp.in_reg")
-        in_mem_bb = fn.append_basic_block("vaarg.fp.in_mem")
-        end_bb = fn.append_basic_block("vaarg.fp.end")
-
-        builder.cbranch(fits, in_reg_bb, in_mem_bb)
-
-        # ---- in_reg path ----
-        builder.position_at_end(in_reg_bb)
-        reg_save = builder.load(
-            builder.gep(va_struct_ptr,
-                        [ir.Constant(_i32, 0), ir.Constant(_i32, 3)]),
-            name="reg_save_area")
-        reg_addr = builder.gep(reg_save, [fp_offset], name="fp_reg_addr")
-        reg_val = builder.load(
-            builder.bitcast(reg_addr, ir.PointerType(target_type)),
-            name="fp_reg_val")
-
-        # Advance fp_offset by 16 (XMM slots are 16 bytes apart)
-        new_fp = builder.add(fp_offset, ir.Constant(_i32, 16))
-        builder.store(new_fp, fp_offset_p)
-        builder.branch(end_bb)
-        in_reg_final = builder.block
-
-        # ---- in_mem path ----
-        builder.position_at_end(in_mem_bb)
-        mem_val = self._emit_stack_va_arg(builder, va_struct_ptr, target_type, "fp_mem_val")
-        builder.branch(end_bb)
-        in_mem_final = builder.block
-
-        # ---- merge ----
-        builder.position_at_end(end_bb)
-        phi = builder.phi(target_type, name=name or "va.arg")
-        phi.add_incoming(reg_val, in_reg_final)
-        phi.add_incoming(mem_val, in_mem_final)
-        return phi
-
 
 # =========================================================================
 # AArch64 AAPCS (Linux)
@@ -350,7 +312,8 @@ class AArch64AAPCSVAArgLowering(VAArgLowering):
         _call_va_start(builder, ap)
         return ap
 
-    def emit_va_arg(self, builder, va_list_ptr, target_type, name="") -> Any:
+    def emit_va_arg(self, builder, va_list_ptr, pc_type, name="") -> Any:
+        target_type = pc_type.get_llvm_type(builder.module.context)
         va_struct_ptr = builder.bitcast(
             va_list_ptr, ir.PointerType(self._va_list_type))
 
@@ -458,7 +421,8 @@ class AArch64DarwinVAArgLowering(VAArgLowering):
         _call_va_start(builder, ap)
         return ap
 
-    def emit_va_arg(self, builder, va_list_ptr, target_type, name="") -> Any:
+    def emit_va_arg(self, builder, va_list_ptr, pc_type, name="") -> Any:
+        target_type = pc_type.get_llvm_type(builder.module.context)
         ap_addr = builder.bitcast(va_list_ptr, ir.PointerType(_i8ptr))
         cur_ptr = builder.load(ap_addr, name="argp.cur")
 

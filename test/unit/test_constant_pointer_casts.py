@@ -10,6 +10,7 @@ from pythoc.ast_visitor.control_flow_builder import ControlFlowBuilder
 from pythoc.ast_visitor.pcir import VReg
 from pythoc.builder.llvm_simple_builder import LLVMBuilder
 from pythoc.ir_helpers import is_link_time_constant
+from pythoc.target_layout import get_target_layout
 from pythoc.type_converter import TypeConverter
 from pythoc.valueref import ensure_ir, wrap_value
 
@@ -59,6 +60,21 @@ class ConstantPointerCastsTest(unittest.TestCase):
     def test_null_pointer_stays_constant(self):
         value = ir.Constant(ir.PointerType(ir.IntType(32)), None)
         self.verify_static_pointer(self.recorded.bitcast(value, ir.PointerType(ir.IntType(8))))
+
+    def test_native_width_pointer_to_integer_stays_relocatable(self):
+        storage = ir.GlobalVariable(self.module, ir.IntType(32), 'counter')
+        word = ir.IntType(get_target_layout().primitive(storage.type).storage_bits)
+        folded = self.recorded.ptrtoint(storage, word)
+        self.assertEqual(str(folded), str(self.real.ptrtoint(storage, word)))
+        self.assertIn('ptrtoint', str(folded))
+        self.verify_static_pointer(folded)
+
+    def test_runtime_pointer_to_integer_is_recorded(self):
+        pointer = self.function.args[0]
+        word = ir.IntType(get_target_layout().primitive(pointer.type).storage_bits)
+        result = self.recorded.ptrtoint(pointer, word)
+        self.assertIsInstance(result, VReg)
+        self.assertFalse(is_link_time_constant(result))
 
     def test_direct_backend_preserves_constant_and_runtime_casts(self):
         storage = ir.GlobalVariable(self.module, ir.IntType(32), 'counter')

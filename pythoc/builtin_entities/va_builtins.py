@@ -47,9 +47,7 @@ class va_start(BuiltinFunction):
 class va_arg(BuiltinFunction):
     """va_arg(ap, T) -> T
 
-    Read the next argument of type T from the va_list.
-    Uses the LLVM va_arg instruction which is lowered to correct
-    platform-specific ABI code by the LLVM backend.
+    Read the next argument of type T from the va_list using the target C ABI.
     """
 
     @classmethod
@@ -69,8 +67,7 @@ class va_arg(BuiltinFunction):
 
         target_pc_type = visitor.type_resolver.resolve_type_value(args[1], node)
 
-        target_llvm_type = target_pc_type.get_llvm_type(visitor.module.context)
-        value = visitor.builder.va_arg(ap_val, target_llvm_type, name="va.arg")
+        value = visitor.builder.va_arg(ap_val, target_pc_type, name="va.arg")
 
         return wrap_value(value, kind='value', type_hint=target_pc_type)
 

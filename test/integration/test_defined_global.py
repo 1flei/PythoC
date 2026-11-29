@@ -17,7 +17,7 @@ from llvmlite import binding, ir
 import pythoc
 from pythoc import (
     alias_global, array, compile, extern_global, i8, i32, pc_literal, ptr, static, struct,
-    thread_local, u8, union,
+    thread_local, u8, u64, union, void,
 )
 from pythoc.artifact import LinkPlan
 from pythoc.decorators.class_statics import _StaticMember
@@ -63,6 +63,8 @@ class NativeData:
     pc_defined_zero: static[i32]
     pc_counter_address: static[ptr[i32]] = lambda: ptr(NativeData.pc_defined_counter)
     pc_array_element: static[ptr[i32]] = lambda: ptr(NativeData.pc_defined_array[2])
+    pc_address_as_word: static[u64] = lambda: u64(
+        ptr[i32](ptr(NativeData.pc_defined_array)) + 1)
     pc_aligned_relocation: static[AlignedRelocation] = lambda: {
         'address': ptr(NativeData.pc_defined_counter),
     }
@@ -75,13 +77,29 @@ class NativeData:
 for member in (
     'pc_defined_counter', 'pc_defined_array', 'pc_defined_zero',
     'pc_counter_address', 'pc_array_element', 'pc_aligned_relocation',
-    'pc_union_seed', 'pc_relocated_union',
+    'pc_union_seed', 'pc_relocated_union', 'pc_address_as_word',
 ):
     alias_global(member, getattr(NativeData, member))
 
 alias_global('pc_legacy_counter', NativeData.pc_defined_counter, linkage='weak')
 legacy_counter = extern_global(i32, 'pc_legacy_counter', lib='', weak=True)
 counter_definition = NativeData.pc_defined_counter
+
+
+@compile
+class LazyRelocation:
+    target: static[i32] = 23
+    address: static[ptr[i32]] = lambda: ptr(LazyRelocation.target)
+
+
+@compile
+def read_local_relocation() -> i32:
+    values: static[array[i32, 2]] = (5, 19)
+    address: static[u64] = u64(ptr[i32](ptr(values)) + 1)
+    self_address: static[ptr[void]] = ptr[void](ptr(self_address))
+    if self_address != ptr[void](ptr(self_address)):
+        return -1
+    return ptr[i32](address)[0] + LazyRelocation.address[0]
 
 
 @compile(linkage='internal')
@@ -476,7 +494,8 @@ int main(void) {
     def test_native_client_reads_and_writes_defined_storage(self):
         roots = [defined_global_read, defined_array_read, defined_union_read,
                  defined_relocated_union_read, defined_aligned_relocation_read,
-                 read_shared_counter, increment_shared_counter, captured_counter]
+                 read_shared_counter, increment_shared_counter, captured_counter,
+                 read_local_relocation]
         objects = LinkPlan.from_compiled_symbols(roots).obj_files
         with tempfile.TemporaryDirectory(prefix='pc-defined-global-') as tmp:
             directory = Path(tmp)
@@ -485,6 +504,7 @@ int main(void) {
 #include <stdint.h>
 extern int pc_defined_counter, pc_defined_array[3], pc_defined_zero, *pc_counter_address;
 extern int *pc_array_element, pc_legacy_counter;
+extern uintptr_t pc_address_as_word;
 extern int prefixed_marker __asm__("abi_v2.marker");
 extern union { struct { uint8_t tag; int count; } small; uint8_t bytes[16]; } pc_union_seed;
 extern union {
@@ -496,17 +516,19 @@ extern int defined_global_read(void), defined_array_read(void);
 extern int defined_union_read(void), defined_relocated_union_read(void);
 extern int read_shared_counter(void), pc_increment_shared(void);
 extern int captured_counter(void);
+extern int read_local_relocation(void);
 int main(void) {
     if (pc_defined_counter != 37 || pc_defined_array[2] != 9 || pc_defined_zero ||
         prefixed_marker != 28 ||
         pc_counter_address != &pc_defined_counter || (uintptr_t)pc_counter_address % 32 ||
         pc_array_element != &pc_defined_array[2] || *pc_array_element != 9 ||
+        pc_address_as_word != (uintptr_t)&pc_defined_array[1] ||
         pc_union_seed.small.tag != 9 || pc_union_seed.small.count != -17 ||
         pc_union_seed.bytes[1] || pc_union_seed.bytes[12] || defined_union_read() != -17 ||
         pc_relocated_union.entry.tag != 13 || pc_relocated_union.entry.element != &pc_defined_array[2] ||
         pc_relocated_union.entry.count != -21 || pc_relocated_union.bytes[31] ||
         pc_aligned_relocation.address != &pc_defined_counter || (uintptr_t)&pc_aligned_relocation % 16 ||
-        defined_relocated_union_read() != 9)
+        defined_relocated_union_read() != 9 || read_local_relocation() != 42)
         return 1;
     pc_legacy_counter = 12;
     pc_defined_array[1] = 13;

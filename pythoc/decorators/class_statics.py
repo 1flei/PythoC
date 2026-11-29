@@ -110,8 +110,7 @@ class _StaticMemberSymbol:
         initializer = declaration.value if declaration is not None else None
         source = owner._static_initializer_source
         with logger.at_node(initializer or node, source=source):
-            llvm_type = pc_type.get_llvm_type(visitor.module.context)
-            value = _native_static_initializer(visitor, self.member, pc_type, llvm_type,
+            value = _native_static_initializer(visitor, self.member, pc_type,
                                                spec.initializer, initializer or node)
         return wrap_value(value, kind='value', type_hint=pc_type)
 
@@ -299,9 +298,15 @@ def _static_initializer_visitor(compiler, group_key, namespace=None):
     return visitor
 
 
-def _native_static_initializer(visitor, name, pc_type, llvm_type, seed, node):
+def _native_static_initializer(visitor, name, pc_type, seed, node):
+    from ..literal_protocol import wrap_literal_result
+
+    if seed is _NO_INIT:
+        return visitor.type_converter.lower_static_initializer(pc_type, name, node)
     if not inspect.isfunction(seed) or seed.__name__ != '<lambda>':
-        return _fold_static_initializer(visitor, pc_type, llvm_type, seed, name, node)
+        return visitor.type_converter.lower_static_initializer(
+            pc_type, name, node, evaluate=lambda: wrap_literal_result(seed),
+        )
 
     from .visible import definition_names, get_all_accessible_symbols
 
@@ -318,16 +323,10 @@ def _native_static_initializer(visitor, name, pc_type, llvm_type, seed, node):
             visitor.current_group_key, namespace)
         expression_visitor = _static_initializer_visitor(
             visitor.compiler, visitor.current_group_key, namespace)
-        value = expression_visitor._visit_expression_path(node.body, rvalue=True)
-        if value is None:
-            logger.error(f"Static storage '{name}' requires a compile-time constant initializer",
-                         node=node.body, exc_type=TypeError)
-        result = coerce_static_initializer(expression_visitor, pc_type, value,
-                                           name, node.body)
-        if any(block.pcir for block in expression_visitor.builder.cfg.blocks.values()):
-            logger.error(f"Static storage '{name}' requires a compile-time constant initializer",
-                         node=node.body, exc_type=TypeError)
-        return result
+        return expression_visitor.type_converter.lower_static_initializer(
+            pc_type, name, node.body,
+            evaluate=lambda: expression_visitor._visit_expression_path(node.body, rvalue=True),
+        )
 
 
 def _record_storage_layout(typ, seen, records):
@@ -383,7 +382,7 @@ def emit_static_definitions(compiler, group_key, definitions):
                     value.section = spec.section
                 initializer = declaration.value if declaration is not None else None
                 value.initializer = _native_static_initializer(
-                    visitor, name, pc_type, value.value_type, spec.initializer, initializer or node)
+                    visitor, name, pc_type, spec.initializer, initializer or node)
                 value.global_constant = linkage != 'common' and is_const(pc_type)
                 value._pc_static_definition = definition
                 if spec.used:
@@ -534,46 +533,13 @@ def get_or_create_static_global(visitor, decorated_cls, attr_name: str, node):
                 global_var.linkage = linkage
             else:
                 global_var.linkage = ''
-            seed = _fold_static_initializer(visitor, pc_type, llvm_type,
-                                            spec.initializer, attr_name, node)
-            global_var.initializer = seed
+            declaration = owner_cls._static_field_nodes.get(attr_name)
+            initializer = declaration.value if declaration is not None else None
+            with logger.at_node(initializer or node, source=owner_cls._static_initializer_source):
+                global_var.initializer = _native_static_initializer(
+                    visitor, attr_name, pc_type, spec.initializer, initializer or node)
             global_var.global_constant = False
             define_storage_address(global_var, _static_address_symbol(owner_cls, attr_name))
 
     return wrap_value(global_var, kind='address', type_hint=pc_type,
                       address=global_var)
-
-
-def _fold_static_initializer(visitor, pc_type, llvm_type, init_value,
-                             attr_name, node):
-    """Fold a class-static initializer to a link-time constant.
-
-    An omitted initializer zero-initializes (C semantics). Otherwise the
-    Python value captured from the class body is folded through the same
-    constant path used for aggregate elements, and must end up a link-time
-    constant -- static storage cannot run instructions.
-    """
-    from ..literal_protocol import wrap_literal_result
-
-    if init_value is _NO_INIT:
-        return visitor.type_converter.create_zero_constant(llvm_type)
-
-    return coerce_static_initializer(visitor, pc_type, wrap_literal_result(init_value),
-                                     attr_name, node)
-
-
-def coerce_static_initializer(visitor, pc_type, value, name, node):
-    """Require a constant value suitable for an LLVM storage initializer."""
-    from ..ir_helpers import is_link_time_constant
-    from ..valueref import ensure_ir
-
-    seed = visitor.type_converter.try_const_aggregate(value, pc_type, node=node)
-    if seed is None:
-        seed = ensure_ir(visitor.implicit_coercer.coerce(value, pc_type, node))
-    if seed is None or not is_link_time_constant(seed):
-        logger.error(
-            f"Static storage '{name}' requires compile-time constant initializer",
-            node=node,
-        )
-
-    return seed

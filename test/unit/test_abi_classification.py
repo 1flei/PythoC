@@ -6,7 +6,7 @@ from llvmlite import ir
 
 from pythoc import array, f16, f32, f64, i8, i32, i64, simd, struct, u64, union
 from pythoc.builder.abi.base import PassingKind
-from pythoc.builder.abi.x86_64 import X86_64ABI
+from pythoc.builder.abi.x86_64 import X86_64ABI, _EightbyteClass, _merge_eightbytes
 
 
 class TestX86_64ArgumentVsReturnClassification(unittest.TestCase):
@@ -26,6 +26,13 @@ class TestX86_64ArgumentVsReturnClassification(unittest.TestCase):
             carrier = classify(pair, self.context).abi_type
             self.assertEqual(carrier, ir.VectorType(lane, 2))
             self.assertEqual(self.abi._required_registers(carrier), (0, 1))
+
+    def test_x87_union_eightbyte_merge_uses_sysv_precedence(self):
+        classes = _EightbyteClass
+        self.assertEqual(_merge_eightbytes(classes.X87, classes.SSE), classes.MEMORY)
+        self.assertEqual(_merge_eightbytes(classes.X87UP, classes.INTEGER), classes.INTEGER)
+        self.assertEqual(_merge_eightbytes(classes.X87, classes.NO_CLASS), classes.X87)
+        self.assertEqual(_merge_eightbytes(classes.INTEGER, classes.MEMORY), classes.MEMORY)
 
     # ------------------------------------------------------------------
     # is_return propagation

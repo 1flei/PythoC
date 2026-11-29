@@ -331,6 +331,9 @@ class LLVMBuilder(AbstractBuilder):
         return self._builder.uitofp(value, typ, name=name)
     
     def ptrtoint(self, value: Any, typ: Any, name: str = "") -> Any:
+        constant = floating.fold_pointer_to_integer(value, typ)
+        if constant is not None:
+            return constant
         return self._builder.ptrtoint(value, typ, name=name)
     
     def inttoptr(self, value: Any, typ: Any, name: str = "") -> Any:
@@ -466,9 +469,9 @@ class LLVMBuilder(AbstractBuilder):
     def va_start(self, name: str = "va_list") -> Any:
         return self._get_va_lowering().emit_va_start(self._builder)
 
-    def va_arg(self, va_list_ptr: Any, target_type: Any, name: str = "") -> Any:
+    def va_arg(self, va_list_ptr: Any, pc_type: Any, name: str = "") -> Any:
         return self._get_va_lowering().emit_va_arg(
-            self._builder, va_list_ptr, target_type, name=name)
+            self._builder, va_list_ptr, pc_type, name=name)
 
     def va_end(self, va_list_ptr: Any) -> None:
         self._get_va_lowering().emit_va_end(self._builder, va_list_ptr)

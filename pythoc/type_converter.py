@@ -665,6 +665,29 @@ class TypeConverter:
         self.builder.store(array_value, tmp_alloca)
         return wrap_value(tmp_alloca, kind="value", type_hint=target_array_type)
 
+    def lower_static_initializer(self, pc_type, name, node, *, evaluate=None):
+        """Evaluate and coerce the link-time seed for a static storage definition."""
+        from .ir_helpers import is_link_time_constant
+
+        if evaluate is None:
+            llvm_type = pc_type.get_llvm_type(self._visitor.module.context)
+            return self.create_zero_constant(llvm_type)
+
+        # A constant result can still hide work such as (runtime_call(), 7)[1].
+        blocks = self.builder.cfg.blocks
+        before = sum(len(block.pcir) for block in blocks.values())
+        value = evaluate()
+        seed = None
+        if value is not None:
+            seed = self.try_const_aggregate(value, pc_type, node)
+            if seed is None:
+                seed = ensure_ir(self._visitor.implicit_coercer.coerce(value, pc_type, node))
+        if (not is_link_time_constant(seed)
+                or before != sum(len(block.pcir) for block in blocks.values())):
+            logger.error(f"Static storage '{name}' requires a compile-time constant initializer",
+                         node=node)
+        return seed
+
     def try_const_aggregate(self, value_ref, target_pc_type, node):
         """Fold a literal aggregate initializer to an ir.Constant, or return None.
 

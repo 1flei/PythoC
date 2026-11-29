@@ -524,6 +524,19 @@ def fold_pointer_bitcast(value, target):
     return value if converted is value else ConstantAddress(converted, value)
 
 
+def fold_pointer_to_integer(value, target):
+    from .ir_helpers import is_link_time_constant
+    from .target_layout import get_target_layout
+
+    if not is_link_time_constant(value) or not isinstance(value.type, ir.PointerType):
+        return None
+    pointer_type = ir.IntType(8).as_pointer(value.type.addrspace)
+    width = get_target_layout().primitive(pointer_type).storage_bits
+    if target.width == width:
+        return value.ptrtoint(target)
+    return None
+
+
 def _integer_immediate(value):
     if isinstance(value, ir.Constant) and isinstance(value.type, ir.IntType):
         if isinstance(value.constant, int):
@@ -540,6 +553,8 @@ def fold_instruction(operation, args, *, inbounds=False):
         return fold_gep(pointer, indices, args[2] if len(args) > 2 else inbounds)
     if operation == 'bitcast':
         return fold_pointer_bitcast(*args[:2])
+    if operation == 'ptrtoint':
+        return fold_pointer_to_integer(*args[:2])
     if operation in _WRAPPING_INT_BINOPS:
         left, right = args[:2]
         a, b = _integer_immediate(left), _integer_immediate(right)

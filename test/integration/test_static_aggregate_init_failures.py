@@ -45,7 +45,7 @@ def test_static_array_runtime_seed_rejected() -> bool:
 
     try:
         return _expect_error(
-            _compile_bad, RuntimeError, "requires compile-time constant initializer")
+            _compile_bad, RuntimeError, "requires a compile-time constant initializer")
     finally:
         clear_failed_group(group_key)
 
@@ -65,7 +65,26 @@ def test_static_scalar_runtime_seed_rejected() -> bool:
 
     try:
         return _expect_error(
-            _compile_bad, RuntimeError, "requires compile-time constant initializer")
+            _compile_bad, RuntimeError, "requires a compile-time constant initializer")
+    finally:
+        clear_failed_group(group_key)
+
+
+def test_static_constant_with_runtime_work_rejected() -> bool:
+    source_file = os.path.abspath(__file__)
+    group_key = (source_file, 'module', 'bad_static_discarded_runtime_call')
+
+    def _compile_bad():
+        @compile(suffix="bad_static_discarded_runtime_call")
+        def should_fail(x: i32) -> i32:
+            s: static[i32] = (x + 1, 7)[1]
+            return s
+
+        flush_all_pending_outputs()
+
+    try:
+        return _expect_error(
+            _compile_bad, RuntimeError, "requires a compile-time constant initializer")
     finally:
         clear_failed_group(group_key)
 
@@ -79,6 +98,7 @@ def main() -> int:
     tests = [
         test_static_array_runtime_seed_rejected,
         test_static_scalar_runtime_seed_rejected,
+        test_static_constant_with_runtime_work_rejected,
     ]
 
     results = []

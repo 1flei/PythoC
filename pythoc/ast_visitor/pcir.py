@@ -311,7 +311,7 @@ def infer_result_type(op: str, args: tuple, kwargs: dict) -> Optional[ir.Type]:
     if op == 'va_start':
         return ir.PointerType(ir.IntType(8))  # returns i8*
     if op == 'va_arg':
-        return args[1]  # target_type
+        return args[1].get_llvm_type(kwargs.get('_module_context'))
     if op == 'va_end':
         return None
 

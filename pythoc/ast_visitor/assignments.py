@@ -162,66 +162,33 @@ class AssignmentsMixin:
             self._transfer_linear_ownership(rvalue, reason='assignment', node=node)
 
     def _store_to_new_lvalue(self, node, var_name, pc_type, rvalue: ValueRef):
-        """Create new lvalue for assignment
-        
-        For static variables, creates a global variable with internal linkage
-        and compile-time constant initialization (like C static local variables).
-        For regular variables, creates a stack allocation (alloca).
-        """
+        """Allocate and initialize an automatic local."""
         llvm_type = pc_type.get_llvm_type(self.module.context)
-        rvalue_ir = ensure_ir(rvalue)
-        
-        # Check if this is a static or thread-local variable.
-        from ..ir_helpers import is_thread_local
-        is_static_storage = is_static(pc_type) or is_thread_local(pc_type)
-        if is_static_storage:
-            # Create unique global variable name based on function name and variable name
-            func_name = self.current_function.name if self.current_function else "global"
-            global_name = f"{func_name}.{var_name}"
-            
-            # Static variable with compile-time constant initialization (like C).
-            # Valid initializers are link-time constants: folded constants and
-            # global values such as function or global variable references.
-            from ..ir_helpers import is_link_time_constant
-            if not is_link_time_constant(rvalue_ir):
-                logger.error(
-                    f"Static variable '{var_name}' requires compile-time constant initializer",
-                    node=node
-                )
-            
-            global_var = ir.GlobalVariable(self.module, llvm_type, global_name)
-            global_var.linkage = 'internal'  # Internal linkage = static in C
-            if is_thread_local(pc_type):
-                global_var.storage_class = 'thread_local'
-            # llvmlite rejects a scalar zero for aggregate static initializers.
-            if isinstance(rvalue_ir, ir.Constant) and isinstance(rvalue_ir.type, (ir.ArrayType, ir.BaseStructType, ir.LiteralStructType, ir.IdentifiedStructType)):
-                if isinstance(rvalue_ir.constant, int) and rvalue_ir.constant == 0:
-                    rvalue_ir = self.type_converter.create_zero_constant(
-                        rvalue_ir.type
-                    )
-            global_var.initializer = rvalue_ir
-            global_var.global_constant = False
-            
-            var_addr = global_var
-        else:
-            # Regular variable: create stack allocation
-            var_addr = self._create_alloca_in_entry(llvm_type, f"{var_name}_addr")
-            
-            if node.value is not None:
-                value_ir = self._assignment_ir_value(rvalue, llvm_type)
-                initialize_storage(self.builder, value_ir, var_addr, pc_type)
-        
-        # Declare variable (for both static and non-static)
-        self.declare_variable(
-            name=var_name,
-            type_hint=pc_type,
-            node=node,
-            alloca=var_addr,
-            value_ref=rvalue,
-            source="annotation",
-            line_number=node.lineno
+        var_addr = self._create_alloca_in_entry(llvm_type, f"{var_name}_addr")
+        if node.value is not None:
+            value_ir = self._assignment_ir_value(rvalue, llvm_type)
+            initialize_storage(self.builder, value_ir, var_addr, pc_type)
+        self.declare_variable(name=var_name, type_hint=pc_type, node=node, alloca=var_addr,
+                              source="annotation", line_number=node.lineno, value_ref=rvalue)
+
+    def _declare_local_static(self, node, name, pc_type):
+        from ..ir_helpers import declare_native_global, is_thread_local
+        from ..type_descriptor import validate_static_storage
+
+        validate_static_storage(pc_type, node, zero_initialized=node.value is None)
+        llvm_type = pc_type.get_llvm_type(self.module.context)
+        symbol = self.module.get_unique_name(f"{self.current_function.name}.{name}")
+        storage, _ = declare_native_global(
+            self.module, llvm_type, symbol, is_thread_local(pc_type), node,
         )
-    
+        storage.linkage = 'internal'
+        self.declare_variable(name, pc_type, node, alloca=storage,
+                              source="annotation", line_number=node.lineno)
+        evaluate = None if node.value is None else lambda: self.visit_rvalue_expression(node.value)
+        storage.initializer = self.type_converter.lower_static_initializer(
+            pc_type, name, node.value or node, evaluate=evaluate,
+        )
+
     def visit_Assign(self, node: ast.Assign):
         """Handle assignment statements with automatic type inference"""
         # Evaluate rvalue once
@@ -281,45 +248,21 @@ class AssignmentsMixin:
             logger.error(
                 f"AnnAssign requires valid PC type annotation. annotation: {annotation_str}", node)
 
-        from ..type_descriptor import validate_static_storage
         from ..ir_helpers import is_thread_local
         if is_static(pc_type) or is_thread_local(pc_type):
-            validate_static_storage(pc_type, node, zero_initialized=node.value is None)
-        elif node.value is None and not admit_uninitialized_local(node, pc_type):
+            self._declare_local_static(node, var_name, pc_type)
             return
+        if node.value is None and not admit_uninitialized_local(node, pc_type):
+            return
+
         ownership_source = None
-        # Now parse the RHS
         if node.value is None:
             llvm_type = pc_type.get_llvm_type(self.module.context)
-            from ..ir_helpers import is_thread_local
-            if is_static(pc_type) or is_thread_local(pc_type):
-                # Static storage duration: an absent initializer is zero, not
-                # indeterminate (C semantics, and the static seed must be a
-                # constant anyway). create_zero_constant covers scalars,
-                # pointers, arrays, and structs.
-                seed_value = self.type_converter.create_zero_constant(llvm_type)
-            else:
-                # Automatic storage: leave the value indeterminate (matches C).
-                seed_value = ir.Constant(llvm_type, ir.Undefined)
-            rvalue = wrap_value(seed_value, kind="value", type_hint=pc_type)
+            rvalue = wrap_value(ir.Constant(llvm_type, ir.Undefined), kind="value", type_hint=pc_type)
         else:
-            rvalue = self.visit_rvalue_expression(node.value)
-            ownership_source = rvalue
+            ownership_source = self.visit_rvalue_expression(node.value)
+            rvalue = self.implicit_coercer.coerce(ownership_source, pc_type, node)
 
-            # A static aggregate initialized by a braced literal needs a
-            # compile-time constant seed (C constant aggregate init), not the
-            # runtime element stores the normal coercion would emit.
-            from ..ir_helpers import is_thread_local
-            const_seed = None
-            if is_static(pc_type) or is_thread_local(pc_type):
-                const_seed = self.type_converter.try_const_aggregate(rvalue, pc_type, node=node)
-            if const_seed is not None:
-                rvalue = wrap_value(const_seed, kind="value", type_hint=pc_type)
-            # Always validate the semantic relation, including qualifiers and
-            # refinements whose backend representations may be identical.
-            else:
-                rvalue = self.implicit_coercer.coerce(rvalue, pc_type, node)
-            
         if ownership_source is not None and self._is_linear_type(pc_type):
             self._transfer_linear_ownership(ownership_source, reason="assignment", node=node)
         # Store the value

@@ -1,6 +1,6 @@
 """C aggregate classification for System V and Windows x64."""
 
-from enum import IntEnum
+from enum import Enum, auto
 
 from llvmlite import ir
 
@@ -8,13 +8,33 @@ from .base import ABIInfo, CoercedType, PassingKind
 from ...llvm_extensions import is_float_type
 
 
-class _EightbyteClass(IntEnum):
-    """Register classes in merge priority order."""
+class _EightbyteClass(Enum):
+    NO_CLASS = auto()
+    SSEUP = auto()
+    SSE = auto()
+    INTEGER = auto()
+    X87 = auto()
+    X87UP = auto()
+    MEMORY = auto()
 
-    NO_CLASS = 0
-    SSEUP = 1
-    SSE = 2
-    INTEGER = 3
+
+def _merge_eightbytes(left, right):
+    classes = _EightbyteClass
+    if left == right or right == classes.NO_CLASS:
+        return left
+    if left == classes.NO_CLASS:
+        return right
+    if classes.MEMORY in (left, right):
+        return classes.MEMORY
+    if classes.INTEGER in (left, right):
+        return classes.INTEGER
+    if left in (classes.X87, classes.X87UP) or right in (classes.X87, classes.X87UP):
+        return classes.MEMORY
+    return classes.SSE
+
+
+def _is_x87(typ):
+    return getattr(typ, 'intrinsic_name', None) == 'f80'
 
 
 class X86_64ABI(ABIInfo):
@@ -64,6 +84,8 @@ class X86_64ABI(ABIInfo):
             return (typ.width + 63) // 64, 0
         if isinstance(typ, ir.PointerType):
             return 1, 0
+        if _is_x87(typ):
+            return 0, 0
         if is_float_type(typ) or isinstance(typ, ir.VectorType):
             return 0, 1
         return 0, 0
@@ -101,11 +123,23 @@ class X86_64ABI(ABIInfo):
             for lane in range(first_lane, (offset + field_size - 1) // 8 + 1):
                 lanes[lane].append((offset - lane * 8, field, field_size))
                 lane_class = field_class
-                if field_class == _EightbyteClass.SSE and lane != first_lane:
-                    lane_class = _EightbyteClass.SSEUP
-                classes[lane] = max(classes[lane], lane_class)
+                if lane != first_lane:
+                    if field_class == _EightbyteClass.SSE:
+                        lane_class = _EightbyteClass.SSEUP
+                    elif field_class == _EightbyteClass.X87:
+                        lane_class = _EightbyteClass.X87UP
+                classes[lane] = _merge_eightbytes(classes[lane], lane_class)
 
         lo_class, hi_class = classes
+        if _EightbyteClass.MEMORY in classes:
+            return indirect
+        if lo_class == _EightbyteClass.X87:
+            if not is_return or hi_class != _EightbyteClass.X87UP:
+                return indirect
+            carrier = next(field for _, field, _ in lanes[0] if _is_x87(field))
+            return CoercedType(PassingKind.COERCE, carrier, llvm_type, is_return)
+        if hi_class == _EightbyteClass.X87UP:
+            return indirect
         if lo_class == _EightbyteClass.SSE and hi_class == _EightbyteClass.SSEUP:
             # Both eightbytes occupy the same XMM register.
             carrier = next(field for _, field, width in lanes[0] if width == 16)
@@ -124,6 +158,8 @@ class X86_64ABI(ABIInfo):
         return CoercedType(PassingKind.COERCE, coerced, llvm_type, is_return)
 
     def _field_class(self, field, size):
+        if _is_x87(field):
+            return _EightbyteClass.X87
         if isinstance(field, ir.VectorType) and size >= 8:
             if size == 8:
                 if field.element == ir.DoubleType():

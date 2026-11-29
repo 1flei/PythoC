@@ -171,41 +171,12 @@ class func(BuiltinType):
         # Compile-time Python constants (e.g. sizeof/offsetof results) that carry
         # a preferred PC type are materialized to that type so they are passed as
         # real varargs values instead of zero-sized pyconst placeholders.
-        if is_varargs and len(args) > len(cls.param_types):
-            from . import i8 as pc_i8
-            from ..type_descriptor import default_argument_promotion
-            from . import ptr as pc_ptr
-            from ..valueref import wrap_value
+        arg_type_hints = list(cls.param_types)
+        if is_varargs:
             for extra_arg in args[len(cls.param_types):]:
-                hint = getattr(extra_arg, 'type_hint', None)
-                # C default argument promotions for varargs
-                promotion = default_argument_promotion(hint)
-                if promotion is not None:
-                    promoted = visitor.implicit_coercer.coerce(extra_arg, promotion, node)
-                    converted_args.append(ensure_ir(promoted))
-                elif extra_arg.is_python_value() and isinstance(extra_arg.get_python_value(), str):
-                    # String literals in varargs decay to ptr[i8].
-                    str_const = visitor._create_string_constant(extra_arg.get_python_value())
-                    promoted = wrap_value(str_const, kind="value", type_hint=pc_ptr[pc_i8])
-                    converted_args.append(ensure_ir(promoted))
-                elif extra_arg.is_python_value() and hasattr(extra_arg.get_python_value(), '_is_compiled'):
-                    # Compiled functions in varargs lower to their func pointers.
-                    from ..callable_lowering import lower_compile_wrapper
-                    caller_group_key = getattr(visitor, 'current_group_key', None)
-                    lowered = lower_compile_wrapper(
-                        extra_arg.get_python_value(), visitor.module, caller_group_key, node=node)
-                    converted_args.append(ensure_ir(lowered))
-                elif extra_arg.is_python_value() and getattr(extra_arg.get_python_value(), '_is_extern', False):
-                    from ..callable_lowering import lower_extern_wrapper
-                    caller_group_key = getattr(visitor, 'current_group_key', None)
-                    lowered = lower_extern_wrapper(
-                        extra_arg.get_python_value(), visitor.module, caller_group_key, node=node)
-                    converted_args.append(ensure_ir(lowered))
-                elif extra_arg.is_python_value() and hasattr(hint, 'promote_to_default_pc_type'):
-                    promoted = hint.promote_to_default_pc_type(node)
-                    converted_args.append(ensure_ir(promoted))
-                else:
-                    converted_args.append(ensure_ir(extra_arg))
+                promoted = cls._promote_vararg(visitor, extra_arg, node)
+                converted_args.append(ensure_ir(promoted))
+                arg_type_hints.append(promoted.type_hint)
 
         # Call the function pointer - pass return_type_hint and arg_type_hints for ABI coercion
         logger.debug(
@@ -223,11 +194,39 @@ class func(BuiltinType):
             func_ptr,
             converted_args,
             return_type_hint=cls.return_type,
-            arg_type_hints=cls.param_types,
+            arg_type_hints=arg_type_hints,
             cconv='x86_stdcallcc' if cls.calling_convention == 'stdcall' else None,
         )
         # Wrap result with return type hint (tracking happens in visit_expression)
         return wrap_value(result, kind="value", type_hint=cls.return_type)
+
+    @staticmethod
+    def _promote_vararg(visitor, arg, node):
+        from .types import i8, ptr
+        from ..callable_lowering import lower_compile_wrapper, lower_extern_wrapper
+        from ..type_converter import get_base_type
+        from ..type_descriptor import array_decay_type, default_argument_promotion
+        from ..valueref import wrap_value
+
+        if arg.is_python_value():
+            value = arg.get_python_value()
+            if isinstance(value, str):
+                return wrap_value(visitor._create_string_constant(value),
+                                  kind="value", type_hint=ptr[i8])
+            if getattr(value, '_is_compiled', False):
+                return lower_compile_wrapper(value, visitor.module, visitor.current_group_key,
+                                             node=node)
+            if getattr(value, '_is_extern', False):
+                return lower_extern_wrapper(value, visitor.module, visitor.current_group_key,
+                                            node=node)
+            arg = arg.get_pc_type().promote_to_default_pc_type(node)
+
+        pc_type = arg.type_hint
+        if getattr(get_base_type(pc_type), 'dimensions', None) is not None:
+            target = array_decay_type(pc_type)
+        else:
+            target = default_argument_promotion(pc_type)
+        return visitor.implicit_coercer.coerce(arg, target, node) if target is not None else arg
 
     @classmethod
     def get_function_type(cls, module_context=None):
