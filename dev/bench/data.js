@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795785391521,
+  "lastUpdate": 1795963672872,
   "repoUrl": "https://github.com/1flei/PythoC",
   "entries": {
     "PythoC Performance": [
@@ -3826,6 +3826,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "compile_speed",
             "value": 4.127,
+            "unit": "seconds/test"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "committer": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "distinct": true,
+          "id": "a2a85af699c0f2337d47524d77bf02de4e9ed28c",
+          "message": "Introduce a native_abi param to specifically set the detail of abi and calling convention",
+          "timestamp": "2026-11-29T22:28:07+08:00",
+          "tree_id": "15f80d6cfaf345760a02a26d2c2199ea16c4d899",
+          "url": "https://github.com/1flei/PythoC/commit/a2a85af699c0f2337d47524d77bf02de4e9ed28c"
+        },
+        "date": 1795963672080,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "binary_tree",
+            "value": 1.2,
+            "unit": "PC/C ratio"
+          },
+          {
+            "name": "nsieve",
+            "value": 1,
+            "unit": "PC/C ratio"
+          },
+          {
+            "name": "compile_speed",
+            "value": 3.716,
             "unit": "seconds/test"
           }
         ]
