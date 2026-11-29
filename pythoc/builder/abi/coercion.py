@@ -7,12 +7,24 @@ This module provides functions to:
 3. Unpack coerced parameters back to struct (at function entry)
 """
 
+from dataclasses import dataclass
 from typing import Optional
 from llvmlite import ir
 
 from ...ir_helpers import alloca_in_entry
 
 from .base import CoercedType, PassingKind
+
+
+@dataclass(frozen=True)
+class _AggregateStorage:
+    """An aggregate value already materialized in private storage."""
+
+    address: ir.Value
+
+    @property
+    def type(self):
+        return self.address.type.pointee
 
 
 def pack_struct_for_return(builder: ir.IRBuilder, struct_value: ir.Value,
@@ -57,6 +69,31 @@ def _coerce_storage(builder, value, source, target):
     dst = builder.bitcast(slot, ir.PointerType(target))
     builder.store(value, src, align=1)
     return builder.load(dst, align=1, name="abi.value")
+
+
+def _copy_aggregate_storage(builder, destination, source, *, volatile=False):
+    """Copy between distinct aggregate slots without materializing an SSA aggregate."""
+    from ...target_layout import get_target_layout
+
+    if destination.type.pointee != source.type.pointee:
+        raise TypeError(f"Cannot copy aggregate from {source.type} to {destination.type}")
+    module = builder.module
+    size = get_target_layout(module.triple).primitive(source.type.pointee).allocation_size
+    byte_ptr = ir.IntType(8).as_pointer()
+    length = ir.Constant(ir.IntType(64), size)
+    intrinsic = module.declare_intrinsic('llvm.memcpy', [byte_ptr, byte_ptr, length.type])
+    builder.call(intrinsic, [
+        builder.bitcast(destination, byte_ptr),
+        builder.bitcast(source, byte_ptr),
+        length,
+        ir.Constant(ir.IntType(1), int(volatile)),
+    ])
+
+
+def _snapshot_aggregate_storage(builder, source):
+    slot = alloca_in_entry(builder, source.type.pointee, name='aggregate.value')
+    _copy_aggregate_storage(builder, slot, source)
+    return _AggregateStorage(slot)
 
 
 def unpack_struct_from_return(builder: ir.IRBuilder, coerced_value: ir.Value,
@@ -113,6 +150,11 @@ def pack_struct_for_argument(builder: ir.IRBuilder, struct_value: ir.Value,
     Returns:
         The packed value in the coerced type
     """
+    if isinstance(struct_value, _AggregateStorage):
+        if coercion.is_indirect:
+            return _snapshot_aggregate_storage(builder, struct_value.address).address
+        struct_value = builder.load(struct_value.address, name='arg.load')
+
     if not coercion.needs_coercion:
         return struct_value
     

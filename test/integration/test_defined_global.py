@@ -17,7 +17,7 @@ from llvmlite import binding, ir
 import pythoc
 from pythoc import (
     alias_global, array, compile, extern_global, i8, i32, pc_literal, ptr, static, struct,
-    thread_local, u8, u64, union, void,
+    thread_local, u8, u32, u64, union, void,
 )
 from pythoc.artifact import LinkPlan
 from pythoc.decorators.class_statics import _StaticMember
@@ -99,6 +99,8 @@ def read_local_relocation() -> i32:
     self_address: static[ptr[void]] = ptr[void](ptr(self_address))
     if self_address != ptr[void](ptr(self_address)):
         return -1
+    if u32(u64(ptr(values[1]))) - u32(u64(ptr(values[0]))) != 4:
+        return -2
     return ptr[i32](address)[0] + LazyRelocation.address[0]
 
 

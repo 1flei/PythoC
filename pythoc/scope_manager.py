@@ -485,6 +485,10 @@ class ScopeManager:
         """Check if a label with the given name exists."""
         return name in self._all_labels
 
+    def _named_label_entry(self, name: str):
+        context = self._all_labels.get(name)
+        return context.begin_block if context is not None else None
+
     def find_label(self, name: str) -> Optional[Any]:
         """Find label for goto. Checks ancestors and siblings/uncles.
 

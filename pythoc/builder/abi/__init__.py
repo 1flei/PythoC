@@ -20,19 +20,24 @@ __all__ = [
 ]
 
 
-def get_target_abi(triple: str = None) -> ABIInfo:
+def _uses_aapcs32(triple: str) -> bool:
+    arch = triple.lower().split('-')[0]
+    return (arch.startswith(('armv', 'thumbv')) and triple.lower().endswith(('eabi', 'eabihf')))
+
+
+def get_target_abi(triple: str = None, *, require_known=False) -> ABIInfo:
     """Get ABI handler for target triple.
     
     Args:
         triple: Target triple (e.g., 'x86_64-unknown-linux-gnu')
-                If None, uses default triple from llvmlite.
+                If None, uses the configured object target.
     
     Returns:
         ABIInfo instance for the target.
     """
     if triple is None:
-        from llvmlite import binding
-        triple = binding.get_default_triple()
+        from ...target_layout import configured_target_triple
+        triple = configured_target_triple()
     
     triple_lower = triple.lower()
     
@@ -59,6 +64,10 @@ def get_target_abi(triple: str = None) -> ABIInfo:
         return AArch64ABI(
             use_adjusted_argument_alignment=is_windows or 'apple' in triple_lower,
         )
-    else:
-        # Default to x86_64 for now
-        return X86_64ABI()
+    if _uses_aapcs32(triple):
+        from .aarch32 import AArch32ABI
+        return AArch32ABI(vfp_arguments=triple_lower.endswith('eabihf'))
+    if require_known:
+        from ...logger import logger
+        logger.error(f'No native calling convention for target {triple!r}', exc_type=ValueError)
+    return X86_64ABI()

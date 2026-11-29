@@ -16,6 +16,7 @@ import ast
 from dataclasses import dataclass, field
 from typing import Optional, Any, Tuple, List
 from llvmlite import ir
+from ..llvm_extensions import fold_instruction
 from ..valueref import ensure_ir, get_type, wrap_value
 
 
@@ -315,8 +316,12 @@ def infer_result_type(op: str, args: tuple, kwargs: dict) -> Optional[ir.Type]:
     if op == 'va_end':
         return None
 
+    if op == 'call_inline_asm':
+        return_type = kwargs['return_type'].get_llvm_type(kwargs.get('_module_context'))
+        return None if isinstance(return_type, ir.VoidType) else return_type
+
     # Call
-    if op in ('call', 'call_inline_asm'):
+    if op == 'call':
         # If return_type_hint is provided, use its LLVM type (ABI coercion may
         # change the actual return type from the LLVM function signature)
         return_type_hint = kwargs.get('return_type_hint')
@@ -424,6 +429,39 @@ def infer_result_type(op: str, args: tuple, kwargs: dict) -> Optional[ir.Type]:
 
     # Unknown op: try to return None (void)
     return None
+
+
+def aggregate_storage_values(blocks, can_keep_in_storage, *, indirect_return):
+    """Keep backend-selected results only when all uses accept storage."""
+    eligible = {
+        inst.result for block in blocks for inst in block.pcir
+        if isinstance(inst.result, VReg) and can_keep_in_storage(inst)
+    }
+    if not eligible:
+        return eligible
+
+    def discard_uses(operands):
+        for operand in operands:
+            if isinstance(operand, VReg):
+                eligible.discard(operand)
+            elif isinstance(operand, (tuple, list)):
+                discard_uses(operand)
+
+    for block in blocks:
+        for inst in block.pcir:
+            operands = inst.args
+            if inst.op in ('store', 'store_volatile'):
+                operands = operands[1:]
+            elif inst.op == 'ret' and indirect_return:
+                operands = ()
+            elif inst.op == 'call' and inst.kwargs.get('arg_type_hints'):
+                typed = len(inst.kwargs['arg_type_hints'])
+                operands = (operands[0], *operands[1][typed:], *operands[2:])
+            discard_uses(operands)
+            discard_uses(inst.kwargs.values())
+            if isinstance(inst.result, VRegPhi):
+                discard_uses(inst.result._incomings)
+    return eligible
 
 
 def resolve_arg(arg: Any, block_map: dict) -> Any:

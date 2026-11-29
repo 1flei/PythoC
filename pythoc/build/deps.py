@@ -223,6 +223,10 @@ class GroupDeps:
     target_cpu: Optional[str] = None
     target_features: Optional[str] = None
     optimization_identity: Optional[str] = None
+    target_triple: Optional[str] = None
+    object_module_flags: Tuple[Tuple[str, int], ...] = ()
+    object_emitter: str = ''
+    object_settings: Tuple[Any, ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dict for JSON serialization with compressed group keys."""
@@ -269,6 +273,15 @@ class GroupDeps:
             result['target_features'] = self.target_features
         if self.optimization_identity is not None:
             result['optimization_identity'] = self.optimization_identity
+
+        if self.target_triple:
+            result['target_triple'] = self.target_triple
+        if self.object_module_flags:
+            result['object_module_flags'] = self.object_module_flags
+        if self.object_emitter:
+            result['object_emitter'] = self.object_emitter
+        if self.object_settings:
+            result['object_settings'] = self.object_settings
 
         # Add group keys table if we have any
         if unique_group_keys:
@@ -326,6 +339,10 @@ class GroupDeps:
             target_cpu=target_cpu,
             target_features=target_features,
             optimization_identity=d.get('optimization_identity'),
+            target_triple=d.get('target_triple'),
+            object_module_flags=tuple(map(tuple, d.get('object_module_flags', ()))),
+            object_emitter=d.get('object_emitter', ''),
+            object_settings=tuple(d.get('object_settings', ())),
         )
 
     

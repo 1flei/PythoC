@@ -394,6 +394,10 @@ def default_target_triple() -> str:
     return triple
 
 
+def configured_target_triple() -> str:
+    return config._target_triple or default_target_triple()
+
+
 def _resolve_target_cpu(value=None):
     cpu = config.target_cpu if value is None else value
     if cpu in ("native", "host"):
@@ -423,18 +427,27 @@ def _target_machine_cache_key(triple):
 
 def _create_target_machine(target, **kwargs):
     cpu, features = target_machine_identity()
-    return target.create_target_machine(cpu=cpu, features=features, **kwargs)
+    return target.create_target_machine(
+        cpu=cpu, features=features, reloc=config._relocation_model, **kwargs)
 
 
 @lru_cache(maxsize=None)
 def _get_target_machine(triple, cpu, features):
+    if triple != default_target_triple():
+        _initialize_foreign_targets()
     target = binding.Target.from_triple(triple)
     return target.create_target_machine(cpu=cpu, features=features)
 
 
+@lru_cache(maxsize=1)
+def _initialize_foreign_targets():
+    binding.initialize_all_targets()
+    binding.initialize_all_asmprinters()
+
+
 def get_target_machine(triple: Optional[str] = None):
     return _get_target_machine(
-        *_target_machine_cache_key(triple or default_target_triple()))
+        *_target_machine_cache_key(triple or configured_target_triple()))
 
 
 def _llvm_context(llvm_type):
@@ -462,7 +475,7 @@ class TargetLayout:
     """Compose PythoC layouts from target primitive layout facts."""
 
     def __init__(self, triple: Optional[str] = None, *, target_data=None):
-        self.triple = triple or default_target_triple()
+        self.triple = triple or configured_target_triple()
         self.target_data = (
             get_target_machine(self.triple).target_data
             if target_data is None else target_data
@@ -612,7 +625,7 @@ def _get_target_layout(triple, cpu, features):
 
 def get_target_layout(triple: Optional[str] = None) -> TargetLayout:
     return _get_target_layout(
-        *_target_machine_cache_key(triple or default_target_triple()))
+        *_target_machine_cache_key(triple or configured_target_triple()))
 
 
 def get_type_layout(pc_type) -> TypeLayout:

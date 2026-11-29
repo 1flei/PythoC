@@ -96,7 +96,7 @@ class ConfigKnob:
 
     __slots__ = ('name', 'env', 'default', 'coerce', 'doc', 'effective')
 
-    def __init__(self, name: str, env: str, default: Any,
+    def __init__(self, name: str, env: Optional[str], default: Any,
                  coerce: Callable[[str], Any], doc: str, effective: str):
         self.name = name
         self.env = env
@@ -108,7 +108,7 @@ class ConfigKnob:
     def read_env(self) -> Any:
         """Pick up the typed value from the environment, falling back
         to the schema default when the env var is unset or empty."""
-        raw = os.environ.get(self.env)
+        raw = os.environ.get(self.env) if self.env else None
         if raw is None or raw == '':
             return self.default
         try:
@@ -123,7 +123,7 @@ class ConfigKnob:
 _SCHEMA: Dict[str, ConfigKnob] = {}
 
 
-def _register(name: str, env: str, default: Any,
+def _register(name: str, env: Optional[str], default: Any,
               coerce: Callable[[str], Any], doc: str,
               effective: str) -> None:
     _SCHEMA[name] = ConfigKnob(name, env, default, coerce, doc, effective)
@@ -225,6 +225,58 @@ _register(
     'Raise when queue_compilation is called while object build groups are '
     'active (debugging aid for build-time queueing).',
     'Read on every queue_compilation call.',
+)
+
+
+_register(
+    '_opt_size', 'PC_OPT_SIZE', 0, _to_int,
+    'LLVM size optimization level (0..2).',
+    'Sampled when building IR and applying the optimization pipeline.',
+)
+_register(
+    '_fast_math', 'PC_FAST_MATH', False, _to_bool,
+    'Enable fast-math assumptions on floating-point operations.',
+    'Sampled when building LLVM IR and included in object cache identity.',
+)
+_register(
+    '_discard_unused_definitions', 'PC_DISCARD_UNUSED_DEFINITIONS', False, _to_bool,
+    'Remove unreachable internal definitions from unoptimized native objects.',
+    'Sampled when optimizing LLVM IR and included in object cache identity.',
+)
+_register(
+    '_target_triple', 'PC_TARGET_TRIPLE', '', _to_str,
+    'LLVM target triple for standalone objects. An empty value uses the host.',
+    'Keep fixed for the lifetime of a compile session.',
+)
+_register(
+    '_relocation_model', 'PC_RELOCATION_MODEL', 'pic', _to_str,
+    'LLVM relocation model for standalone objects.',
+    'Sampled when the output target machine is created.',
+)
+_register(
+    '_object_module_flags', None, (), tuple,
+    'Integer LLVM module flags supplied by the standalone object driver.',
+    'Sampled when an LLVM module is created and included in object cache identity.',
+)
+_register(
+    '_object_emitter', None, None, lambda value: value,
+    'Stand-alone object writer with an identity and an emit(ir, filename) method.',
+    'Keep fixed for the lifetime of a compile session.',
+)
+_register(
+    '_emit_storage_readers', None, True, _to_bool,
+    'Materialize accessors for Python reads of native class static storage.',
+    'Sampled during lowering and included in object cache identity.',
+)
+_register(
+    '_elf_data_sections', 'PC_ELF_DATA_SECTIONS', False, _to_bool,
+    'Place native data definitions in individual ELF sections.',
+    'Sampled when rendering each LLVM object module.',
+)
+_register(
+    '_frame_pointer', 'PC_FRAME_POINTER', None, _to_str,
+    'Native code generation frame policy: none, non-leaf, or all.',
+    'Sampled when a function definition is compiled.',
 )
 
 

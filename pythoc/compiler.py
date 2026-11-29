@@ -15,10 +15,11 @@ from .source import SourceLocation
 from .config import config
 from .debug_info import DebugInfoBuilder, MetadataModule
 from .optimization import optimize_ir
-from .ir_helpers import initialize_storage, render_native_module
+from .ir_helpers import render_native_module
 from .target_layout import (
     _create_target_machine,
     _target_machine_cache_key,
+    configured_target_triple,
     default_target_triple,
     get_target_machine,
     target_machine_identity,
@@ -34,6 +35,14 @@ binding.initialize_native_target()
 binding.initialize_native_asmprinter()
 binding.initialize_native_asmparser()
 
+
+
+def object_codegen_settings():
+    """The target and object settings that determine binary compatibility."""
+    settings = (config._relocation_model, config._frame_pointer,
+                config._elf_data_sections, config._emit_storage_readers)
+    return (configured_target_triple(), config._object_module_flags,
+            getattr(config._object_emitter, 'identity', ''), settings)
 
 
 @dataclass
@@ -69,11 +78,24 @@ class LLVMCompiler:
     def create_module(self, name: str = "main"):
         """Create a new LLVM module"""
         self.module = MetadataModule(name=name, context=ir.Context())
-        triple = default_target_triple()
+        triple = configured_target_triple()
+        if triple != default_target_triple():
+            from .builder.abi import get_target_abi
+
+            get_target_abi(triple, require_known=True)
+            if {'native', 'host'}.intersection((config.target_cpu, config.target_features)):
+                logger.error('Host CPU settings cannot be used for a foreign target',
+                             exc_type=ValueError)
         self.module.triple = triple
         # Set data layout for correct struct size calculation
         target_machine = get_target_machine(triple)
         self.module.data_layout = target_machine.target_data
+        i32 = ir.IntType(32)
+        for name, value in config._object_module_flags:
+            flag = self.module.add_metadata([
+                ir.Constant(i32, 1), ir.MetaDataString(self.module, name), ir.Constant(i32, value),
+            ])
+            self.module.add_named_metadata('llvm.module.flags', flag)
         return self.module
     
     
@@ -255,9 +277,22 @@ class LLVMCompiler:
         if func_info is not None:
             from .ir_helpers import llvm_symbol_prefix
             llvm_function.linkage = llvm_symbol_prefix(func_info.linkage, func_info.visibility)
-            if 'noreturn' in (func_info.fn_attrs or ()):
-                llvm_function.attributes.add('noreturn')
+            from .llvm_extensions import _add_function_attributes
+            _add_function_attributes(llvm_function, func_info.fn_attrs)
         
+        if config._opt_size:
+            llvm_function.attributes.add('optsize')
+            if config._opt_size == 2:
+                llvm_function.attributes.add('minsize')
+        frame_policy = config._frame_pointer
+        if frame_policy is not None:
+            if frame_policy not in ('none', 'non-leaf', 'all'):
+                logger.error(f"Invalid frame pointer policy {frame_policy!r}",
+                             node=ast_node, exc_type=ValueError)
+            from .llvm_extensions import _NativeFunctionAttributes
+            llvm_function.attributes = _NativeFunctionAttributes(
+                llvm_function.attributes, {'frame-pointer': frame_policy})
+
         # Set parameter names (user parameters only, sret is handled internally)
         for i, param_name in enumerate(resolved_decl.param_names):
             func_wrapper.get_user_arg(i).name = param_name
@@ -359,18 +394,17 @@ class LLVMCompiler:
         # DISubroutineType can be finalized with real PC types.
         param_var_infos: List[VariableInfo] = []
         
-        # First, register all normal parameters
-        # Use func_wrapper.get_user_arg_unpacked() to handle ABI coercion transparently
+        def create_parameter_storage(index, name, type_hint):
+            llvm_type = func_wrapper.get_user_arg_type(index)
+            slot = visitor._create_alloca_in_entry(llvm_type, f"{name}_addr")
+            func_wrapper.initialize_user_arg(index, visitor.builder, slot, type_hint)
+            return slot
+
         for i in range(normal_param_count):
             arg = ast_node.args.args[i]
             param_name = arg.arg
-            
-            # Get unpacked parameter value (handles ABI coercion transparently)
-            param_val, param_type = func_wrapper.get_user_arg_unpacked(i, visitor.builder)
-            
             type_hint = resolved_decl.param_type_hints.get(param_name)
-            alloca = visitor._create_alloca_in_entry(param_type, f"{param_name}_addr")
-            initialize_storage(visitor.builder, param_val, alloca, type_hint)
+            alloca = create_parameter_storage(i, param_name, type_hint)
 
             value_ref = wrap_value(
                 alloca,
@@ -399,13 +433,9 @@ class LLVMCompiler:
         if resolved_decl.varargs.is_typed:
             varargs_type_hint = resolved_decl.varargs.parsed_type
             varargs_param_idx = normal_param_count
-            varargs_val, varargs_llvm_type = func_wrapper.get_user_arg_unpacked(
-                varargs_param_idx, visitor.builder
+            varargs_alloca = create_parameter_storage(
+                varargs_param_idx, varargs_name, varargs_type_hint,
             )
-            varargs_alloca = visitor._create_alloca_in_entry(
-                varargs_llvm_type, f"{varargs_name}_addr"
-            )
-            visitor.builder.store(varargs_val, varargs_alloca)
 
             varargs_value_ref = wrap_value(
                 varargs_alloca,
@@ -435,13 +465,9 @@ class LLVMCompiler:
             # Parameter index: normal params + 1 (varargs param) if present
             vararg_count = 1 if resolved_decl.varargs.is_typed else 0
             kwargs_param_idx = normal_param_count + vararg_count
-            kwargs_val, kwargs_llvm_type = func_wrapper.get_user_arg_unpacked(
-                kwargs_param_idx, visitor.builder
+            kwargs_alloca = create_parameter_storage(
+                kwargs_param_idx, kwargs_name, kwargs_type_hint,
             )
-            kwargs_alloca = visitor._create_alloca_in_entry(
-                kwargs_llvm_type, f"{kwargs_name}_addr"
-            )
-            visitor.builder.store(kwargs_val, kwargs_alloca)
 
             kwargs_value_ref = wrap_value(
                 kwargs_alloca,
@@ -568,7 +594,15 @@ class LLVMCompiler:
         return self.get_unoptimized_ir()
 
     def get_unoptimized_ir(self):
-        return render_native_module(self.module)
+        from llvmlite.ir.values import _escape_string
+
+        assembly = getattr(self.module, '_pc_module_asm', ())
+        module = self.module
+        if config._elf_data_sections:
+            from .elf_sections import split_data_sections
+            module = split_data_sections(module)
+        return render_native_module(module) + ''.join(
+            f'\nmodule asm "{_escape_string(text)}"\n' for text in assembly)
 
     def save_ir_to_file(self, filename: str):
         """Save the LLVM IR to a file (optimized version if available)"""
@@ -624,15 +658,17 @@ class LLVMCompiler:
         # Use optimized IR if available, otherwise use original module
         ir_to_compile = self.get_ir()
         
+        if config._object_emitter is not None:
+            config._object_emitter.emit(ir_to_compile, filename)
+            return
+
         # Parse the IR
         llvm_module = binding.parse_assembly(ir_to_compile)
         
-        # Create a target machine with PIC relocation model
-        # This is critical for shared libraries to support lazy symbol resolution
-        # and circular dependencies between .so files
+        # Respect the relocation model selected for this object.
         target = binding.Target.from_triple(self.module.triple)
         target_machine = _create_target_machine(
-            target, reloc='pic', codemodel='default')
+            target, codemodel='default')
         
         # Compile to object code
         with open(filename, 'wb') as f:

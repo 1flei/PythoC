@@ -37,7 +37,6 @@ from .mangling import mangle_function_name as _mangle_function_name
 # Import new utility modules
 from ..utils import (
     find_caller_frame,
-    get_definition_scope,
     sanitize_filename,
     get_build_paths,
     normalize_suffix,
@@ -1167,16 +1166,11 @@ def _compile_impl(func_or_class, option_node,
     if output_manager is None:
         output_manager = get_output_manager()
     
-    # Get scope name (e.g., "GenericType.<locals>" or None for module-level)
-    # If effect_scope is provided (not the sentinel), use it directly
-    # to avoid detecting pythoc internals as the scope during transitive compilation
     if effect_scope is not _SCOPE_NOT_PROVIDED:
-        # effect_scope was explicitly provided (possibly as None for module-level)
         scope_name = effect_scope
     elif compile_suffix or effect_suffix:
-        scope_name = get_definition_scope()
-        if scope_name == 'module':
-            scope_name = None
+        # Identical specializations need the same object owner from any caller.
+        scope_name = func.__qualname__.rpartition('.')[0] or None
     else:
         scope_name = None
     

@@ -237,7 +237,7 @@ class func(BuiltinType):
         from ..builder.abi import get_target_abi
 
         signature = get_target_abi().classify_signature(
-            cls.param_types, cls.return_type, module_context,
+            cls.param_types, cls.return_type, module_context, var_arg=cls.has_llvm_varargs,
         )
         return signature.function_type(cls.has_llvm_varargs)
 

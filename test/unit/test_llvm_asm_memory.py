@@ -4,7 +4,7 @@ import unittest
 
 from llvmlite import binding, ir
 
-from pythoc import compile, i32, llvm_asm, ptr, void
+from pythoc import compile, i16, i32, llvm_asm, ptr, void
 from pythoc.build.output_manager import flush_all_pending_outputs
 from pythoc.builder.llvm_simple_builder import LLVMBuilder
 from pythoc.session import CompileSession
@@ -18,10 +18,8 @@ class AsmMemoryValidationTest(DeferredTestCase):
         function = ir.Function(module, ir.FunctionType(ir.VoidType(), [byte_pointer]),
                                name='store')
         builder = LLVMBuilder(ir.IRBuilder(function.append_basic_block('entry')))
-        assembly = ir.InlineAsm(ir.FunctionType(ir.VoidType(), [byte_pointer]),
-                                '', '=*m', side_effect=True)
-        builder.call_inline_asm(assembly, [function.args[0]],
-                                element_types={0: ir.IntType(16)})
+        builder.call_inline_asm('', '=*m', [function.args[0]], return_type=void,
+                                element_types={0: i16})
         builder.ret_void()
         text = str(module)
         self.assertIn('elementtype(i16)', text)
@@ -33,10 +31,8 @@ class AsmMemoryValidationTest(DeferredTestCase):
         function = ir.Function(
             module, ir.FunctionType(ir.VoidType(), [pointer_type]), name='store')
         builder = LLVMBuilder(ir.IRBuilder(function.append_basic_block('entry')))
-        assembly = ir.InlineAsm(
-            ir.FunctionType(ir.VoidType(), [pointer_type]), '', '=*m', side_effect=True)
         builder.call_inline_asm(
-            assembly, [function.args[0]], element_types={0: element_type})
+            '', '=*m', [function.args[0]], return_type=void, element_types={0: i16})
         builder.ret_void()
         text = str(module)
         self.assertIn('elementtype(i16)', text)

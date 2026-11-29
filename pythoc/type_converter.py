@@ -1031,9 +1031,10 @@ class TypeConverter:
         # We compute the resulting integer value directly instead of emitting a
         # cast constexpr (sext/zext/trunc), because newer LLVM versions reject
         # those constexprs as instruction operands.
-        if isinstance(value_ir, ir.Constant) and value_ir.constant is not None and value_ir.constant is not ir.Undefined:
+        immediate = floating.integer_immediate(value_ir)
+        if immediate is not None:
             from .type_descriptor import integer_value
-            v = int(integer_value(value.type_hint, value_ir.constant))
+            v = int(integer_value(value.type_hint, immediate))
             if target_is_bool:
                 v = int(v != 0)
             elif source_type.width >= target_type.width or target_is_unsigned:

@@ -309,6 +309,10 @@ class AbstractBuilder(ABC):
     def cbranch(self, cond: Any, truebr: Any, falsebr: Any) -> Any:
         """Conditional branch."""
         pass
+
+    @abstractmethod
+    def indirect_branch(self, address, destinations):
+        """Branch to an address within an explicit set of destinations."""
     
     @abstractmethod
     def switch(self, value: Any, default: Any) -> Any:
@@ -365,10 +369,10 @@ class AbstractBuilder(ABC):
         pass
     
     @abstractmethod
-    def call_inline_asm(self, fn: Any, args: List[Any], name: str = "",
-                        element_types: Any = None) -> Any:
-        """Emit an asm call with explicit indirect operand storage types."""
-        pass
+    def call_inline_asm(self, assembly, constraints, args, *, return_type,
+                        side_effect=True, element_types=None, fallthrough=None,
+                        targets=(), name=""):
+        """Emit inline assembly with typed operands and optional successors."""
 
     # ========== Aggregate Operations ==========
     

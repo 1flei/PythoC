@@ -12,6 +12,7 @@ Use LLVMBuilder for pure LLVM IR without ABI coercion.
 from typing import Any, List, Optional
 from llvmlite import ir
 
+from .abi.coercion import _AggregateStorage, _copy_aggregate_storage, _snapshot_aggregate_storage
 from .llvm_simple_builder import LLVMBuilder
 from ..logger import logger
 
@@ -67,38 +68,29 @@ class FunctionWrapper:
         """Get user-defined argument by index (hiding sret offset).
         
         Note: For coerced struct parameters, this returns the coerced value.
-        Use get_user_arg_unpacked() to get the unpacked struct value.
+        Use initialize_user_arg() to bind the unpacked struct value.
         """
         return self._ir_function.args[index + self._arg_offset]
     
-    def get_user_arg_unpacked(self, index: int, builder) -> Any:
-        """Get user-defined argument, unpacking ABI coercion if needed.
+    def get_user_arg_type(self, index):
+        coercion = self._param_coercion_info.get(index)
+        return coercion['original_type'] if coercion else self.get_user_arg(index).type
 
-        Args:
-            index: User parameter index
-            builder: Builder for generating unpack instructions (ir.IRBuilder or
-                     ControlFlowBuilder - any object with load/alloca/store/bitcast)
+    def initialize_user_arg(self, index, builder, destination, type_hint):
+        """Bind an incoming argument to local storage in its declared type."""
+        from .abi.coercion import unpack_coerced_parameter
+        from ..ir_helpers import initialize_storage, is_volatile
 
-        Returns:
-            Tuple of (value, original_type) where value is the unpacked struct
-            or the original argument if no coercion was applied.
-        """
         arg = self.get_user_arg(index)
         coercion = self._param_coercion_info.get(index)
-
+        if coercion and coercion['is_byval']:
+            return builder.copy_aggregate(destination, arg, volatile=is_volatile(type_hint))
         if coercion:
-            from .abi.coercion import unpack_coerced_parameter
-            original_type = coercion['original_type']
-            coerced_type = coercion['coerced_type']
-            is_byval = coercion['is_byval']
-
-            unpacked = unpack_coerced_parameter(
-                builder, arg, original_type, coerced_type, is_byval
+            arg = unpack_coerced_parameter(
+                builder, arg, coercion['original_type'], coercion['coerced_type'], False,
             )
-            return unpacked, original_type
-        else:
-            return arg, arg.type
-    
+        return initialize_storage(builder, arg, destination, type_hint)
+
     def get_param_coercion(self, index: int) -> Optional[dict]:
         """Get coercion info for a user parameter, or None if not coerced."""
         return self._param_coercion_info.get(index)
@@ -218,8 +210,10 @@ class LLVMCBuilder(LLVMBuilder):
         if apply_c_abi:
             from .abi import get_target_abi
 
-            abi = get_target_abi()
-            signature = abi.classify_signature(param_types, return_type, module.context)
+            abi = get_target_abi(module.triple)
+            signature = abi.classify_signature(
+                param_types, return_type, module.context, var_arg=var_arg,
+            )
             func_type = signature.function_type(var_arg)
             return_coercion = signature.result
             if return_coercion.is_indirect:
@@ -265,6 +259,13 @@ class LLVMCBuilder(LLVMBuilder):
         for index in byval_indices:
             ir_function.args[index].add_attribute('byval')
 
+        if apply_c_abi:
+            if signature.result.extension:
+                ir_function.return_value.add_attribute(signature.result.extension)
+            for index, argument in enumerate(signature.arguments, start=int(sret_info is not None)):
+                if argument.extension:
+                    ir_function.args[index].add_attribute(argument.extension)
+
         return FunctionWrapper(
             ir_function, sret_info, param_coercion_info, apply_c_abi, return_coercion,
         )
@@ -290,6 +291,55 @@ class LLVMCBuilder(LLVMBuilder):
     
     # ========== Overridden Methods with ABI Coercion ==========
     
+    def copy_aggregate(self, destination, source, *, volatile=False):
+        return _copy_aggregate_storage(
+            self._builder, destination, source, volatile=volatile,
+        )
+
+    def prepare_pcir_replay(self, blocks):
+        from ..ast_visitor.pcir import aggregate_storage_values
+        from ..target_layout import get_target_layout
+        from .abi import get_target_abi
+
+        module = self._builder.module
+        abi = get_target_abi(module.triple)
+        sizes = {}
+
+        def can_keep_in_storage(inst):
+            if inst.op not in ('load', 'call'):
+                return False
+            typ = inst.result.type
+            if not abi.is_aggregate_type(typ):
+                return False
+            if typ not in sizes:
+                sizes[typ] = get_target_layout(module.triple).primitive(typ).allocation_size
+            # LLVM scalarizes large aggregate loads and stores at O0.
+            if sizes[typ] <= 64:
+                return False
+            if inst.op == 'load':
+                return True
+            hint = inst.kwargs.get('return_type_hint')
+            return hint is not None and abi.classify_return_type(hint, module.context).is_indirect
+
+        memory_results = aggregate_storage_values(
+            blocks, can_keep_in_storage, indirect_return=self._sret_info is not None,
+        )
+        if not memory_results:
+            return super().prepare_pcir_replay(blocks)
+
+        def replay(inst, args, kwargs):
+            if inst.result in memory_results:
+                if inst.op == 'load':
+                    return _snapshot_aggregate_storage(self._builder, args[0])
+                kwargs['_result_in_memory'] = True
+            if inst.op in ('store', 'store_volatile') and isinstance(args[0], _AggregateStorage):
+                value, destination = args[:2]
+                return self.copy_aggregate(destination, value.address,
+                                           volatile=inst.op == 'store_volatile')
+            return self._emit_pcir_instruction(inst, args, kwargs)
+
+        return replay
+
     def ret(self, value: Any = None) -> Any:
         """Return from function with automatic ABI coercion for aggregates.
         
@@ -309,7 +359,10 @@ class LLVMCBuilder(LLVMBuilder):
 
         if coercion.is_indirect:
             sret_ptr = self._current_function.args[self._sret_info['sret_ptr_arg_index']]
-            self._builder.store(value, sret_ptr)
+            if isinstance(value, _AggregateStorage):
+                self.copy_aggregate(sret_ptr, value.address)
+            else:
+                self._builder.store(value, sret_ptr)
             return self._builder.ret_void()
 
         from .abi.coercion import pack_struct_for_return
@@ -318,7 +371,7 @@ class LLVMCBuilder(LLVMBuilder):
     
     def call(self, fn: Any, args: List[Any], name: str = "",
              return_type_hint: Any = None, arg_type_hints: List[Any] = None,
-             cconv: Optional[str] = None) -> Any:
+             cconv: Optional[str] = None, *, _result_in_memory=False) -> Any:
         """Call a function with automatic ABI coercion for struct returns and arguments.
         
         Handles:
@@ -342,16 +395,18 @@ class LLVMCBuilder(LLVMBuilder):
 
         from .abi import get_target_abi
         from .abi.coercion import (
-            create_sret_alloca, pack_struct_for_argument, unpack_struct_from_return,
+            create_sret_alloca, pack_struct_for_argument,
+            unpack_struct_from_return,
         )
 
         from ..builtin_entities.types import void
 
-        module_context = self._builder.block.function.module.context
+        module = self._builder.block.function.module
         return_type = return_type_hint if return_type_hint is not None else void
-        abi = get_target_abi()
+        abi = get_target_abi(module.triple)
         signature = abi.classify_signature(
-            arg_type_hints or (), return_type, module_context,
+            arg_type_hints or (), return_type, module.context,
+            var_arg=fn.type.pointee.var_arg,
         )
 
         call_args = []
@@ -364,11 +419,17 @@ class LLVMCBuilder(LLVMBuilder):
         for arg, argument in zip(args, signature.arguments):
             if argument.is_indirect and abi.uses_byval_for_indirect_args():
                 arg_attrs[len(call_args)] = ['byval']
+            elif argument.extension:
+                arg_attrs[len(call_args)] = [argument.extension]
             call_args.append(pack_struct_for_argument(self._builder, arg, argument))
         call_args.extend(args[len(signature.arguments):])
         result = self._call(
             fn, call_args, name=name, cconv=cconv, arg_attrs=arg_attrs or None,
+            return_attributes=(ir.ArgumentAttributes([signature.result.extension])
+                               if signature.result.extension else None),
         )
         if signature.result.is_indirect:
+            if _result_in_memory:
+                return _AggregateStorage(sret_buf)
             return self._builder.load(sret_buf, name='sret.load')
         return unpack_struct_from_return(self._builder, result, signature.result)

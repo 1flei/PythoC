@@ -195,6 +195,9 @@ class NullBuilder(AbstractBuilder):
     
     def cbranch(self, cond: Any, truebr: Any, falsebr: Any) -> Any:
         self._raise_error("cbranch")
+
+    def indirect_branch(self, address, destinations):
+        self._raise_error("indirect_branch")
     
     def switch(self, value: Any, default: Any) -> Any:
         self._raise_error("switch")
@@ -247,8 +250,9 @@ class NullBuilder(AbstractBuilder):
              cconv: Optional[str] = None) -> Any:
         self._raise_error("call")
     
-    def call_inline_asm(self, fn: Any, args: List[Any], name: str = "",
-                        element_types: Any = None) -> Any:
+    def call_inline_asm(self, assembly, constraints, args, *, return_type,
+                        side_effect=True, element_types=None, fallthrough=None,
+                        targets=(), name=""):
         self._raise_error("call_inline_asm")
 
     # ========== Aggregate Operations ==========

@@ -32,9 +32,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 import unittest
 
-from pythoc import compile, i32, ptr, void
+from pythoc import array, compile, i32, nullptr, ptr, static, void
 from pythoc.builtin_entities import label, goto, goto_end, defer
+from pythoc.builtin_entities.scoped_label import _indirect_goto, _label_address
 from pythoc.libc.stdio import printf
+from pythoc.libc.stdlib import abort
 
 from test.utils.test_utils import DeferredTestCase, expect_error
 
@@ -53,6 +55,53 @@ def inc(p: ptr[i32]) -> void:
 def add_n(p: ptr[i32], n: i32) -> void:
     """Add n to value at pointer"""
     p[0] = p[0] + n
+
+
+@compile
+def native_label_dispatch(index: i32, target: ptr[void], value: ptr[i32]) -> ptr[void]:
+    entries: static[array[ptr[void], 2]] = (
+        ptr[void](_label_address('add')), ptr[void](_label_address('double')),
+    )
+    if index >= 0:
+        return entries[index]
+    goto('dispatch')
+    with label('add'):
+        value[0] += 3
+        return nullptr
+    with label('double'):
+        value[0] *= 2
+        return nullptr
+    with label('dispatch'):
+        defer(inc, value)
+        _indirect_goto(target, 'add', 'double')
+
+
+@compile
+def dispatch_through_static_addresses() -> i32:
+    value: i32 = 5
+    add = native_label_dispatch(0, nullptr, ptr(value))
+    double = native_label_dispatch(1, nullptr, ptr(value))
+    native_label_dispatch(-1, add, ptr(value))
+    native_label_dispatch(-1, double, ptr(value))
+    return value
+
+
+@compile
+def indirect_after_terminating_defer(flag: i32) -> i32:
+    address = _label_address('entry')
+    with label('entry'):
+        if flag == 0:
+            return 7
+        defer(abort)
+        _indirect_goto(address, 'entry')
+
+
+class TestIndirectGoto(DeferredTestCase):
+    def test_relocated_label_table_and_scope_exit(self):
+        self.assertEqual(dispatch_through_static_addresses(), 20)
+
+    def test_terminating_defer_closes_indirect_goto_path(self):
+        self.assertEqual(indirect_after_terminating_defer(0), 7)
 
 
 # =============================================================================

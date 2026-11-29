@@ -256,6 +256,23 @@ class OutputManager:
             digest = sha256(repr((name, *properties)).encode()).hexdigest()
             group.setdefault('_ast_content_hashes', []).append(digest)
 
+    def register_object_directive(self, group_key, kind, key, value, node):
+        from hashlib import sha256
+        from ..logger import logger
+
+        with self._state_lock:
+            group = self._all_groups[group_key]
+            directives = group.setdefault(kind, {})
+            if key in directives:
+                if directives[key][0] == value:
+                    return
+                logger.error(f'Conflicting native object directives for {key!r}',
+                             node=node, exc_type=ValueError)
+            self._reject_if_flushed(group_key)
+            directives[key] = (value, node)
+            digest = sha256(repr((kind, key, value)).encode()).hexdigest()
+            group.setdefault('_ast_content_hashes', []).append(digest)
+
     def get_group_wrappers(self, group_key):
         """Return persistent wrapper inventory for a group."""
         with self._state_lock:
@@ -501,7 +518,7 @@ class OutputManager:
         if obj_file:
             from .deps import get_dependency_tracker
             from ..config import config
-            from ..compiler import target_machine_identity
+            from ..compiler import object_codegen_settings, target_machine_identity
             dep_tracker = get_dependency_tracker()
             cached_deps = dep_tracker.load_deps(obj_file)
             if cached_deps is None:
@@ -522,6 +539,10 @@ class OutputManager:
                     f"({cached_deps.optimization_identity} -> "
                     f"{current_optimization})"
                 )
+                return False
+            cached_settings = (cached_deps.target_triple, cached_deps.object_module_flags,
+                               cached_deps.object_emitter, cached_deps.object_settings)
+            if cached_settings != object_codegen_settings():
                 return False
             target_cpu, target_features = target_machine_identity()
             if (
@@ -668,7 +689,7 @@ class OutputManager:
         # same source_file/user_globals so that imports resolve
         # consistently.
         cached = self._cached_compilations.get(group_key, [])
-        if not cached and not group.get('static_members'):
+        if not cached and not (group.get('static_members') or group.get('module_assembly')):
             raise KeyError(
                 f"group {group_key!r} has neither in-memory IR nor "
                 f"cached compilation callbacks"
@@ -690,6 +711,7 @@ class OutputManager:
         for callback, _func_info in cached:
             callback(scratch)
 
+        self._lower_native_directives(scratch, group)
         self._lower_global_aliases(scratch, group)
         if not scratch.verify_module():
             raise RuntimeError(
@@ -853,7 +875,10 @@ class OutputManager:
                 if effect_deps:
                     group_effect_deps |= effect_deps
 
+        self._lower_native_directives(compiler, group)
+        result.compiled_count += len(group.get('module_assembly', ()))
         aliases = self._lower_global_aliases(compiler, group)
+        result.compiled_symbols.update(group.get('indirect_functions', ()))
         result.compiled_symbols.update(aliases)
         result.compiled_symbols.update(getattr(compiler.module, '_pc_storage_readers', ()))
         result.compiled_count += len(aliases)
@@ -877,6 +902,19 @@ class OutputManager:
             return ()
         from ..decorators.class_statics import emit_static_definitions
         return emit_static_definitions(compiler, group_key, definitions)
+
+    @staticmethod
+    def _lower_native_directives(compiler, group):
+        from ..artifact.native_directives import apply_definition_properties
+
+        from ..ir_helpers import define_native_alias
+
+        for name, ((symbol, linkage, visibility), node) in group.get('indirect_functions', {}).items():
+            define_native_alias(compiler.module, name, symbol, linkage, visibility, node, indirect=True)
+        for name, (properties, node) in group.get('definition_properties', {}).items():
+            apply_definition_properties(compiler.module, name, properties, node)
+        compiler.module._pc_module_asm = tuple(
+            text for text, _ in group.get('module_assembly', {}).values())
 
     @staticmethod
     def _lower_global_aliases(compiler, group):
@@ -1082,7 +1120,7 @@ class OutputManager:
                     return _GroupObjectTaskResult(group_key, group, 'empty')
 
                 if not (group.get('wrappers') or group.get('static_members')
-                        or group.get('global_aliases')):
+                        or group.get('global_aliases') or group.get('module_assembly')):
                     return _GroupObjectTaskResult(group_key, group, None)
 
                 self._publish_group_object(group_key, group, compile_result)
@@ -1156,7 +1194,7 @@ class OutputManager:
                 return _CodegenTaskResult(group_key, group, 'empty')
 
             if not (group.get('wrappers') or group.get('static_members')
-                    or group.get('global_aliases')):
+                    or group.get('global_aliases') or group.get('module_assembly')):
                 return _CodegenTaskResult(group_key, group, None)
 
             return _CodegenTaskResult(group_key, group, 'compiled', compile_result)
@@ -1614,7 +1652,7 @@ class OutputManager:
 
             # Persist object-emission settings that affect cache safety.
             from ..config import config
-            from ..compiler import target_machine_identity
+            from ..compiler import object_codegen_settings, target_machine_identity
             from ..optimization import optimization_identity
             group_deps.optimization_identity = optimization_identity(
                 int(config.opt_level))
@@ -1623,6 +1661,9 @@ class OutputManager:
                 group_deps.target_cpu,
                 group_deps.target_features,
             ) = target_machine_identity()
+
+            (group_deps.target_triple, group_deps.object_module_flags,
+             group_deps.object_emitter, group_deps.object_settings) = object_codegen_settings()
 
             # Save to file
             dep_tracker.save_deps(group_key, obj_file)

@@ -11,6 +11,8 @@ For C-compatible calling conventions, use LLVMCBuilder instead.
 from math import gcd
 from typing import Any, List, Optional
 from llvmlite import ir
+from llvmlite.ir.values import _escape_string
+from ..config import config
 
 from .abstract import AbstractBuilder
 from .. import llvm_extensions as floating
@@ -34,6 +36,20 @@ class _AsmMemoryAttributes(ir.ArgumentAttributes):
             return f'elementtype({self.element_type})'
         return super()._expand(name, typ)
 
+
+
+class _CallBranch(ir.instructions.CallInstr):
+    def __init__(self, parent, function, args, fallthrough, targets, name):
+        super().__init__(parent, function, args, name=name)
+        self.opname = 'callbr'
+        self.fallthrough = fallthrough
+        self.targets = targets
+
+    def descr(self, buf):
+        self._descr(buf, add_metadata=False)
+        labels = ', '.join(f'label {block.get_reference()}' for block in self.targets)
+        metadata = self._stringify_metadata(leading_comma=True)
+        buf.append(f'      to label {self.fallthrough.get_reference()} [{labels}]{metadata}\n')
 
 
 def _address_congruence(pointer, target):
@@ -87,6 +103,10 @@ class LLVMBuilder(AbstractBuilder):
     For C ABI-compatible code generation, use LLVMCBuilder instead.
     """
     
+    @property
+    def _floating_flags(self):
+        return ('fast',) if config._fast_math else ()
+
     def __init__(self, ir_builder: ir.IRBuilder = None):
         """Initialize with an optional ir.IRBuilder.
         
@@ -104,6 +124,17 @@ class LLVMBuilder(AbstractBuilder):
     def ir_builder(self, builder: ir.IRBuilder):
         """Set the underlying ir.IRBuilder."""
         self._builder = builder
+
+    def prepare_pcir_replay(self, blocks):
+        return self._emit_pcir_instruction
+
+    def _emit_pcir_instruction(self, inst, args, kwargs):
+        return getattr(self, inst.op)(*args, **kwargs)
+
+    def set_debug_location(self, scope, line, column):
+        self._builder.debug_metadata = None if line is None else self._builder.module.add_debug_info(
+            'DILocation', {'line': line, 'column': column, 'scope': scope},
+        )
     
     # ========== Arithmetic Operations ==========
     
@@ -129,16 +160,16 @@ class LLVMBuilder(AbstractBuilder):
         return self._builder.urem(lhs, rhs, name=name)
     
     def fadd(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        return floating.binary(self._builder, 'fadd', lhs, rhs, name=name)
+        return floating.binary(self._builder, 'fadd', lhs, rhs, name=name, flags=self._floating_flags)
     
     def fsub(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        return floating.binary(self._builder, 'fsub', lhs, rhs, name=name)
+        return floating.binary(self._builder, 'fsub', lhs, rhs, name=name, flags=self._floating_flags)
     
     def fmul(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        return floating.binary(self._builder, 'fmul', lhs, rhs, name=name)
+        return floating.binary(self._builder, 'fmul', lhs, rhs, name=name, flags=self._floating_flags)
     
     def fdiv(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        return floating.binary(self._builder, 'fdiv', lhs, rhs, name=name)
+        return floating.binary(self._builder, 'fdiv', lhs, rhs, name=name, flags=self._floating_flags)
     
     # ========== Bitwise Operations ==========
     
@@ -189,10 +220,10 @@ class LLVMBuilder(AbstractBuilder):
         return self._builder.icmp_unsigned(op, lhs, rhs, name=name)
     
     def fcmp_ordered(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
-        return floating.compare(self._builder, op, lhs, rhs, ordered=True, name=name)
+        return floating.compare(self._builder, op, lhs, rhs, ordered=True, name=name, flags=self._floating_flags)
     
     def fcmp_unordered(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
-        return floating.compare(self._builder, op, lhs, rhs, ordered=False, name=name)
+        return floating.compare(self._builder, op, lhs, rhs, ordered=False, name=name, flags=self._floating_flags)
     
     # ========== Memory Operations ==========
     
@@ -201,7 +232,7 @@ class LLVMBuilder(AbstractBuilder):
 
     def alloca_in_entry(self, typ, name):
         from ..ir_helpers import alloca_in_entry
-        return alloca_in_entry(self, typ, name)
+        return alloca_in_entry(self._builder, typ, name)
     
     def load(self, ptr: Any, name: str = "", align: Any = None) -> Any:
         if align is None:
@@ -283,8 +314,8 @@ class LLVMBuilder(AbstractBuilder):
             op, ptr, value, ordering=ordering, name=name,
         )
 
-    def fence(self, ordering: str) -> Any:
-        return self._builder.fence(ordering)
+    def fence(self, ordering: str, targetscope: str | None = None) -> Any:
+        return self._builder.fence(ordering, targetscope)
 
     def cmpxchg(
         self, ptr: Any, cmp: Any, value: Any, ordering: str,
@@ -352,9 +383,18 @@ class LLVMBuilder(AbstractBuilder):
     
     def cbranch(self, cond: Any, truebr: Any, falsebr: Any) -> Any:
         return self._builder.cbranch(cond, truebr, falsebr)
+
+    def indirect_branch(self, address, destinations):
+        branch = self._builder.branch_indirect(address)
+        for target in destinations:
+            branch.add_destination(target)
+        return branch
     
     def switch(self, value: Any, default: Any) -> Any:
         return self._builder.switch(value, default)
+
+    def add_switch_case(self, switch, value, block):
+        switch.add_case(value, block)
     
     def ret(self, value: Any = None) -> Any:
         if value is None:
@@ -377,18 +417,31 @@ class LLVMBuilder(AbstractBuilder):
     
     def phi(self, typ: Any, name: str = "") -> Any:
         return self._builder.phi(typ, name=name)
+
+    def add_phi_incoming(self, phi, value, block):
+        phi.add_incoming(value, block)
     
     def select(self, cond: Any, lhs: Any, rhs: Any, name: str = "") -> Any:
         return self._builder.select(cond, lhs, rhs, name=name)
     
     # ========== Function Calls ==========
     
-    def _call(self, fn, args, **options):
+    def _call(self, fn, args, *, return_attributes=None, **options):
         # llvmlite's call instruction needs the signature on the operand.
         # Constant casts retain it on their pointer type.
         if (isinstance(fn, ir.Constant)
                 and isinstance(getattr(fn.type, 'pointee', None), ir.FunctionType)):
             fn = _ConstantFunctionPointer(fn.type, fn.get_reference())
+        if self._floating_flags:
+            result = fn.function_type.return_type
+            scalar = result.element if isinstance(result, ir.VectorType) else result
+            if floating.format_for_type(scalar) is not None:
+                options['fastmath'] = self._floating_flags
+        if return_attributes:
+            call = floating.ReturnAttributedCall(
+                self._builder.block, fn, args, return_attributes=return_attributes, **options)
+            self._builder._insert(call)
+            return call
         return self._builder.call(fn, args, **options)
 
     def call(self, fn: Any, args: List[Any], name: str = "",
@@ -401,11 +454,25 @@ class LLVMBuilder(AbstractBuilder):
         """
         return self._call(fn, args, name=name, cconv=cconv)
     
-    def call_inline_asm(self, fn: Any, args: List[Any], name: str = "",
-                        element_types: Any = None) -> Any:
-        result = self._builder.call(fn, args, name=name)
+    def call_inline_asm(self, assembly, constraints, args, *, return_type,
+                        side_effect=True, element_types=None, fallthrough=None,
+                        targets=(), name=""):
+        context = self._builder.module.context
+        signature = ir.FunctionType(
+            return_type.get_llvm_type(context), [operand.type for operand in args],
+        )
+        fn = ir.InlineAsm(signature, _escape_string(assembly), _escape_string(constraints),
+                          side_effect=side_effect)
+        if fallthrough is None:
+            result = self._builder.call(fn, args, name=name)
+        else:
+            result = self._builder._set_terminator(
+                _CallBranch(self._builder.block, fn, args, fallthrough, targets, name)
+            )
         for index, element_type in (element_types or {}).items():
-            result.arg_attributes[index] = _AsmMemoryAttributes(element_type)
+            result.arg_attributes[index] = _AsmMemoryAttributes(
+                element_type.get_llvm_type(context),
+            )
         return result
 
     # ========== Aggregate Operations ==========
@@ -432,6 +499,44 @@ class LLVMBuilder(AbstractBuilder):
     @property
     def block(self) -> Any:
         return self._builder.block
+
+    def is_terminated(self):
+        return self.block.is_terminated
+
+    def reserve_block_address(self, name):
+        """Make a link-time address for a block that will be attached during replay."""
+        function = self._builder.function
+        block = ir.Block(function, name)
+        address = ir.BlockAddress(function, block)
+        return block, ir.FormattedConstant(address.type, address.get_reference())
+
+    def append_block(self, name, *, reserved=None):
+        function = self._builder.function
+        if reserved is None:
+            return function.append_basic_block(name)
+        function.blocks.append(reserved)
+        return reserved
+
+    def preserve_block_entry(self, block):
+        """Keep a concrete entry for a label with a native address."""
+        module = block.parent.module
+        effect = module.declare_intrinsic('llvm.sideeffect', fnty=ir.FunctionType(ir.VoidType(), ()))
+        builder = ir.IRBuilder(block)
+        builder.position_at_start(block)
+        for inst in block.instructions:
+            if not isinstance(inst, ir.instructions.PhiInstr):
+                break
+            builder.position_after(inst)
+        builder.call(effect, ())
+
+    def finish_unterminated_blocks(self):
+        function = self._builder.function
+        terminate = (self.ret_void if isinstance(function.function_type.return_type, ir.VoidType)
+                     else self.unreachable)
+        for block in function.blocks:
+            if not block.is_terminated:
+                self.position_at_end(block)
+                terminate()
     
     def position_at_start(self, block: Any) -> None:
         self._builder.position_at_start(block)
@@ -451,7 +556,7 @@ class LLVMBuilder(AbstractBuilder):
         return self._builder.neg(value, name=name)
     
     def fneg(self, value: Any, name: str = "") -> Any:
-        return self._builder.fneg(value, name=name)
+        return self._builder.fneg(value, name=name, flags=self._floating_flags)
     
     def not_(self, value: Any, name: str = "") -> Any:
         return self._builder.not_(value, name=name)

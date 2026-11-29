@@ -43,6 +43,9 @@ class TestCachedObjectCoversPendingSymbols(unittest.TestCase):
         group_deps.compiled_symbols = sorted(symbols)
         from pythoc.config import config
         from pythoc.optimization import optimization_identity
+        from pythoc.compiler import object_codegen_settings
+        (group_deps.target_triple, group_deps.object_module_flags,
+         group_deps.object_emitter, group_deps.object_settings) = object_codegen_settings()
         group_deps.optimization_identity = optimization_identity(
             int(config.opt_level))
         (

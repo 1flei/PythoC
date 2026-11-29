@@ -356,14 +356,14 @@ class CFG:
         """Iterate over all edges"""
         return iter(self.edges)
     
-    def get_reachable_blocks(self) -> Set[int]:
+    def get_reachable_blocks(self, *, excluding: Optional[int] = None) -> Set[int]:
         """Get IDs of all blocks reachable from entry"""
         reachable: Set[int] = set()
         worklist = [self.entry_id]
         
         while worklist:
             block_id = worklist.pop()
-            if block_id in reachable:
+            if block_id == excluding or block_id in reachable:
                 continue
             reachable.add(block_id)
             

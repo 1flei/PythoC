@@ -19,6 +19,9 @@ class TestConfigSchema(unittest.TestCase):
             'target_cpu', 'target_features',
             'build_workers', 'object_build_workers',
             'fail_on_build_time_queue',
+            '_opt_size', '_fast_math', '_discard_unused_definitions',
+            '_target_triple', '_relocation_model', '_object_module_flags',
+            '_object_emitter', '_elf_data_sections', '_frame_pointer', '_emit_storage_readers',
             'cimport_backend',
             'cimport_target', 'cimport_sysroot', 'libclang_path',
             'cimport_clang_args', 'cimport_include_path',
@@ -27,8 +30,10 @@ class TestConfigSchema(unittest.TestCase):
 
     def test_each_knob_has_complete_metadata(self):
         for name, knob in _SCHEMA.items():
-            self.assertTrue(knob.env.startswith('PC_'),
-                            f"{name}: env var should start with PC_")
+            if name in ('_object_module_flags', '_object_emitter', '_emit_storage_readers'):
+                self.assertIsNone(knob.env)
+            else:
+                self.assertTrue(knob.env.startswith('PC_'), name)
             self.assertTrue(knob.doc.strip(),
                             f"{name}: doc must be non-empty")
             self.assertTrue(knob.effective.strip(),

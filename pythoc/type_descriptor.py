@@ -1373,11 +1373,11 @@ def default_argument_promotion(source):
 def atomic_value_is_supported(pointee, operation):
     """Atomic value admission, including storage and proof restrictions."""
     from .type_converter import get_base_type
-    if operation not in ('load', 'store', 'add', 'sub', 'and', 'or', 'xchg', 'cas'):
+    arithmetic = operation in ('add', 'sub', 'and', 'or', 'xor', 'nand')
+    if not arithmetic and operation not in ('load', 'store', 'xchg', 'cas'):
         raise ValueError(f'Unknown atomic operation: {operation}')
     if operation != 'load' and _flags(pointee).get('const'):
         return False
-    arithmetic = operation in ('add', 'sub', 'and', 'or')
     if arithmetic and _refinement_chain(strip_qualifiers(pointee))[0]:
         return False
     base = get_base_type(pointee)

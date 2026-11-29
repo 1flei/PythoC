@@ -5,7 +5,7 @@ import unittest
 
 from llvmlite import binding, ir
 
-from pythoc import func, i32, ptr, void
+from pythoc import func, i32, ptr, u16, u32, u64, void
 from pythoc.ast_visitor.control_flow_builder import ControlFlowBuilder
 from pythoc.ast_visitor.pcir import VReg
 from pythoc.builder.llvm_simple_builder import LLVMBuilder
@@ -75,6 +75,17 @@ class ConstantPointerCastsTest(unittest.TestCase):
         result = self.recorded.ptrtoint(pointer, word)
         self.assertIsInstance(result, VReg)
         self.assertFalse(is_link_time_constant(result))
+
+    def test_narrowing_a_link_time_address_records_an_integer_conversion(self):
+        storage = ir.GlobalVariable(self.module, ir.IntType(32), 'counter')
+        pointer = wrap_value(storage, kind='pointer', type_hint=ptr[i32])
+        width = get_target_layout().primitive(storage.type).storage_bits
+        word = self.converter.convert(pointer, u64 if width == 64 else u32)
+        self.assertTrue(is_link_time_constant(ensure_ir(word)))
+        narrowed = ensure_ir(self.converter.convert(word, u16))
+        self.assertIsInstance(narrowed, VReg)
+        block = self.recorded.cfg.blocks[self.recorded.cfg.entry_id]
+        self.assertEqual([instruction.op for instruction in block.pcir], ['trunc'])
 
     def test_direct_backend_preserves_constant_and_runtime_casts(self):
         storage = ir.GlobalVariable(self.module, ir.IntType(32), 'counter')

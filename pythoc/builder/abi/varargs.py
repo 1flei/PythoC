@@ -438,6 +438,33 @@ class AArch64DarwinVAArgLowering(VAArgLowering):
 
 # =========================================================================
 
+class AArch32VAArgLowering(VAArgLowering):
+    def emit_va_start(self, builder):
+        slot = builder.alloca(_i8ptr, name='va_list')
+        address = builder.bitcast(slot, _i8ptr)
+        _call_va_start(builder, address)
+        return address
+
+    def emit_va_arg(self, builder, va_list_ptr, pc_type, name=''):
+        target_type = pc_type.get_llvm_type(builder.module.context)
+        from ...target_layout import align_up, get_target_layout
+
+        layout = get_target_layout().primitive(target_type)
+        alignment = min(8, max(4, layout.alignment))
+        address = builder.bitcast(va_list_ptr, ir.PointerType(_i8ptr))
+        current = builder.load(address, name='argp.cur')
+        if alignment > 4:
+            pointer = builder.ptrtoint(current, _i32)
+            pointer = builder.add(pointer, ir.Constant(_i32, alignment - 1))
+            pointer = builder.and_(pointer, ir.Constant(_i32, -alignment))
+            current = builder.inttoptr(pointer, _i8ptr)
+        advance = align_up(layout.allocation_size, 4)
+        next_pointer = builder.gep(current, [ir.Constant(_i32, advance)], name='argp.next')
+        builder.store(next_pointer, address)
+        typed = builder.bitcast(current, ir.PointerType(target_type))
+        return builder.load(typed, align=alignment, name=name or 'va.arg')
+
+
 def get_va_arg_lowering(triple: str = None) -> VAArgLowering:
     """Get the appropriate va_arg lowering for the given target triple.
 
@@ -448,8 +475,8 @@ def get_va_arg_lowering(triple: str = None) -> VAArgLowering:
         A VAArgLowering instance.
     """
     if triple is None:
-        from llvmlite import binding
-        triple = binding.get_default_triple()
+        from ...target_layout import configured_target_triple
+        triple = configured_target_triple()
 
     triple_lower = triple.lower()
     arch = triple.split('-')[0]
@@ -468,6 +495,10 @@ def get_va_arg_lowering(triple: str = None) -> VAArgLowering:
         if 'apple' in triple_lower or 'darwin' in triple_lower:
             return AArch64DarwinVAArgLowering()
         return AArch64AAPCSVAArgLowering()
+
+    from . import _uses_aapcs32
+    if _uses_aapcs32(triple):
+        return AArch32VAArgLowering()
 
     # x86_64 SysV (Linux, macOS, FreeBSD, ...)
     # Also used as the fallback for unknown architectures.

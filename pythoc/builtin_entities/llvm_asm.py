@@ -37,11 +37,9 @@ All string/type arguments must be compile-time constants.
 memory.  It is not a prefetch hint.
 """
 import ast
-from llvmlite import ir
-from llvmlite.ir.values import _escape_string
 
 from .base import BuiltinFunction
-from ..valueref import wrap_value, ensure_ir
+from ..valueref import ensure_ir, wrap_python_constant, wrap_value
 from ..logger import logger
 
 
@@ -83,7 +81,8 @@ class llvm_asm(BuiltinFunction):
         constraints = cls._extract_const_str(args[1], "constraints", node)
 
         side_effect = True
-        ret_type = None
+        ret_type = void
+        branches = 0
         positional_operands = []
         for item in args[2:]:
             py = cls._try_get_python_value(item)
@@ -111,6 +110,11 @@ class llvm_asm(BuiltinFunction):
                 elif name == 'inputs':
                     from ..literal_protocol import get_unpack_values
                     kw_inputs = get_unpack_values(visitor, value, node)
+                elif name == 'branches' and 'branches' in cls._pc_call_keywords:
+                    branches = cls._try_get_python_value(value)
+                    if type(branches) is not int or branches < 1:
+                        logger.error('Inline assembly branches require a positive constant count',
+                                     node=node, exc_type=TypeError)
                 else:
                     logger.error(
                         "llvm_asm() unexpected keyword '{}'".format(name),
@@ -129,34 +133,25 @@ class llvm_asm(BuiltinFunction):
             for value in input_values
         ]
 
-        if ret_type is not None and ret_type is not void:
-            llvm_ret_type = ret_type.get_llvm_type()
-        else:
-            llvm_ret_type = ir.VoidType()
-
-        llvm_input_types = []
-        llvm_input_values = []
-        for inp in input_values:
-            ir_val = ensure_ir(inp)
-            llvm_input_types.append(ir_val.type)
-            llvm_input_values.append(ir_val)
+        operands = [ensure_ir(value) for value in input_values]
 
         logger.debug(
             "llvm_asm asm={!r} constraints={!r} n_inputs={}".format(
-                asm_str, constraints, len(llvm_input_values),
+                asm_str, constraints, len(operands),
             )
         )
 
-        asm_func_type = ir.FunctionType(llvm_ret_type, llvm_input_types)
-        inline_asm = ir.InlineAsm(
-            asm_func_type, _escape_string(asm_str), _escape_string(constraints),
-            side_effect=side_effect,
+        options = dict(
+            return_type=ret_type, side_effect=side_effect,
+            element_types=cls._indirect_types(constraints, input_values, visitor, node),
         )
-        element_types = cls._indirect_types(constraints, input_values, visitor, node)
-        result = visitor.builder.call_inline_asm(
-            inline_asm, llvm_input_values, element_types=element_types)
+        if branches:
+            return _emit_branching_asm(
+                visitor, asm_str, constraints, operands, branches, node, **options,
+            )
+        result = visitor.builder.call_inline_asm(asm_str, constraints, operands, **options)
 
-        if isinstance(llvm_ret_type, ir.VoidType):
+        if ret_type is void:
             return wrap_value(None, kind='python', type_hint=void)
         return wrap_value(result, kind='value', type_hint=ret_type)
 
@@ -168,7 +163,7 @@ class llvm_asm(BuiltinFunction):
         element_types = {}
         index = 0
         for constraint in filter(None, (item.strip() for item in constraints.split(','))):
-            if constraint.startswith('~'):
+            if constraint.startswith(('~', '!')):
                 continue
             indirect = '*' in constraint
             if constraint.startswith('=') and not indirect:
@@ -186,7 +181,7 @@ class llvm_asm(BuiltinFunction):
                 if pointee is None or pointee is void or isinstance(pointee, (str, TypeReference)):
                     logger.error('llvm_asm() indirect operands require a complete pointee type',
                                  node=node, exc_type=TypeError)
-                element_types[index] = pointee.get_llvm_type(visitor.module.context)
+                element_types[index] = pointee
             index += 1
         if index != len(operands):
             logger.error('llvm_asm() operands exceed constraint operands',
@@ -222,3 +217,41 @@ class llvm_asm(BuiltinFunction):
         if hasattr(arg, 'get_python_value') and arg.is_python_value():
             return arg.get_python_value()
         return arg
+
+
+class _llvm_asm_branches(llvm_asm):
+    """Return a successor index and, when present, the normal register outputs."""
+
+    _pc_call_keywords = (*llvm_asm._pc_call_keywords, 'branches')
+
+
+def _emit_branching_asm(visitor, assembly, constraints, operands, branches, node, **options):
+    from .struct import struct
+    from .types import i32, void
+
+    builder = visitor._get_cf_builder()
+    destinations = [builder.create_block('asm.fallthrough')]
+    destinations.extend(builder.create_block('asm.target') for _ in range(branches))
+    join = builder.create_block('asm.join')
+    result = builder.branch_inline_asm(
+        assembly, constraints, operands,
+        fallthrough=destinations[0], targets=destinations[1:], **options,
+    )
+    for destination in destinations:
+        builder.position_at_end(destination)
+        builder.branch(join)
+    builder.position_at_end(join)
+    index_type = i32.get_llvm_type(visitor.module.context)
+    index = builder.phi(index_type, name='asm.successor')
+    for number, destination in enumerate(destinations):
+        value = visitor.type_converter.convert(wrap_python_constant(number), i32, node)
+        index.add_incoming(ensure_ir(value), destination)
+    return_type = options['return_type']
+    if return_type is void:
+        return wrap_value(index, kind='value', type_hint=i32)
+
+    result_type = struct[i32, return_type]
+    carrier = builder.aggregate_value(
+        result_type, (index, result), node, visitor.module.context,
+    )
+    return wrap_value(carrier, kind='value', type_hint=result_type)

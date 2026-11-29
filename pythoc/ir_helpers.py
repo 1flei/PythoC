@@ -9,9 +9,10 @@ from .type_descriptor import strip_qualifiers
 
 def alloca_in_entry(builder, llvm_type, name=""):
     """Allocate a fixed compiler scratch slot once per function invocation."""
-    llvm_builder = builder if isinstance(builder, ir.IRBuilder) else builder.ir_builder
-    with llvm_builder.goto_entry_block():
-        return llvm_builder.alloca(llvm_type, name=name)
+    if not isinstance(builder, ir.IRBuilder):
+        return builder.alloca_in_entry(llvm_type, name)
+    with builder.goto_entry_block():
+        return builder.alloca(llvm_type, name=name)
 
 
 def propagate_qualifiers(from_type: Any, to_type: Any) -> Any:
@@ -153,14 +154,20 @@ class NativeGlobalVariable(ir.GlobalVariable):
     visibility = None
 
     def descr(self, buf):
-        if self.visibility is None or self.linkage == 'internal':
+        from .config import config
+
+        local = config._relocation_model == 'static' and self.linkage != 'extern_weak'
+        if self.linkage in ('internal', 'private') or not (local or self.visibility):
             return super().descr(buf)
         parts = []
         super().descr(parts)
         # llvmlite prints linkage first (including implicit external for a
         # declaration). Adding visibility there would make it emit undef.
         index = int(bool(self.linkage) or self.initializer is None)
-        parts.insert(index, self.visibility + ' ')
+        if self.visibility:
+            parts.insert(index, self.visibility + ' ')
+        if local:
+            parts.insert(index, 'dso_local ')
         buf.extend(parts)
 
 
@@ -200,6 +207,7 @@ class _NativeAlias:
     prefix: str
     storage: str
     value_type: ir.Type
+    kind: str = "alias"
 
     def __str__(self):
         from llvmlite.ir.values import _escape_string
@@ -207,22 +215,27 @@ class _NativeAlias:
         qualifiers = ' '.join(part for part in (self.prefix, self.storage) if part)
         if qualifiers:
             qualifiers += ' '
-        return (f'@"{_escape_string(self.name)}" = {qualifiers}alias {self.value_type}, '
+        return (f'@"{_escape_string(self.name)}" = {qualifiers}{self.kind} {self.value_type}, '
                 f'{self.target.type} {self.target.get_reference()}')
 
 
-def define_native_alias(module, name, target_name, linkage, visibility, node):
+def define_native_alias(module, name, target_name, linkage, visibility, node, *, indirect=False):
     target = module.globals.get(target_name)
     declaration = module.globals.get(name)
     if isinstance(target, ir.Function) and not target.is_declaration:
         value_type = target.function_type
+        if indirect:
+            value_type = getattr(value_type.return_type, 'pointee', None)
+            if not isinstance(value_type, ir.FunctionType):
+                logger.error('An indirect function requires a resolver returning a typed function pointer',
+                             node=node, exc_type=TypeError)
         storage = ''
         compatible = (isinstance(declaration, ir.Function)
                       and declaration.is_declaration
                       and declaration.function_type == value_type
                       and (declaration.calling_convention or 'ccc')
                       == (target.calling_convention or 'ccc'))
-    elif isinstance(target, ir.GlobalVariable) and target.initializer is not None:
+    elif not indirect and isinstance(target, ir.GlobalVariable) and target.initializer is not None:
         if target.linkage == 'common':
             logger.error('A global alias requires a definition with allocated storage',
                          node=node, exc_type=ValueError)
@@ -246,7 +259,8 @@ def define_native_alias(module, name, target_name, linkage, visibility, node):
     if not hasattr(module, '_pc_native_aliases'):
         module._pc_native_aliases = {}
     prefix = llvm_symbol_prefix(linkage, visibility)
-    module._pc_native_aliases[name] = _NativeAlias(name, target, prefix, storage, value_type)
+    kind = 'ifunc' if indirect else 'alias'
+    module._pc_native_aliases[name] = _NativeAlias(name, target, prefix, storage, value_type, kind)
 
 
 def render_native_module(module):
@@ -259,8 +273,30 @@ def render_native_module(module):
     return str(rendered)
 
 
+def retain_native_definition(value):
+    module = value.parent
+    byte_pointer = ir.IntType(8).as_pointer()
+    name = 'llvm.compiler.used'
+    retained = module.globals.get(name)
+    addresses = list(retained.initializer.constant) if retained is not None else []
+    addresses.append(value.bitcast(byte_pointer))
+    array_type = ir.ArrayType(byte_pointer, len(addresses))
+    if retained is None:
+        retained = ir.GlobalVariable(module, array_type, name)
+        retained.linkage = 'appending'
+        retained.section = 'llvm.metadata'
+    else:
+        retained.type = array_type.as_pointer()
+        retained.value_type = array_type
+    retained.initializer = ir.Constant(array_type, addresses)
+
+
 def define_storage_address(target, name):
     """Expose the live storage and its original initialized bytes."""
+    from .config import config
+
+    if not config._emit_storage_readers:
+        return
     module = target.parent
     if name in module.globals:
         return

@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 import unittest
 from pythoc.decorators.compile import compile
-from pythoc.builtin_entities import void, i32, i64, u64, ptr, llvm_asm
+from pythoc.builtin_entities import void, i32, i64, u64, ptr, llvm_asm, struct
+from pythoc.builtin_entities.llvm_asm import _llvm_asm_branches
 from pythoc.build.output_manager import flush_all_pending_outputs
 
 from test.utils.test_utils import DeferredTestCase
@@ -32,6 +33,25 @@ from test.utils.test_utils import DeferredTestCase
 _arch = platform.machine()
 IS_X86_64 = _arch in ('x86_64', 'AMD64', 'x86_64')
 IS_AARCH64 = _arch in ('aarch64', 'arm64', 'ARM64')
+
+if IS_X86_64:
+    @compile
+    def route_with_output(value: i32) -> struct[i32, i32]:
+        return _llvm_asm_branches(
+            'cmpl $$0, $0; je ${2:l}; cmpl $$1, $0; je ${3:l}; addl $$4, $0',
+            '=r,0,!i,!i,~{flags}', ret_type=i32, inputs=[value], branches=2,
+        )
+
+    @compile
+    def route_without_output(value: i32) -> i32:
+        return _llvm_asm_branches(
+            'testl $0, $0; jne ${1:l}', 'r,!i,~{flags}', inputs=[value], branches=1,
+        )
+
+    @compile
+    def check_asm_branch_outputs(value: i32) -> i32:
+        route = route_with_output(value)
+        return 100 * route[0] + route[1]
 
 
 # ============================================================
@@ -304,6 +324,14 @@ class TestLlvmAsm(DeferredTestCase):
         result = test_fn_asm_store_inputs(ctypes.addressof(buf), 42)
         self.assertEqual(result, 42)
         self.assertEqual(buf[0], 42)
+
+    @unittest.skipUnless(IS_X86_64, "x86_64 only")
+    def test_branching_asm_uses_pc_return_shape(self):
+        self.assertEqual(route_without_output(0), 0)
+        self.assertEqual(route_without_output(1), 1)
+        self.assertEqual(check_asm_branch_outputs(0), 100)
+        self.assertEqual(check_asm_branch_outputs(1), 201)
+        self.assertEqual(check_asm_branch_outputs(7), 11)
 
     @unittest.skipUnless(IS_X86_64, "x86_64 only")
     def test_asm_pointer_operand_is_not_ret_type(self):

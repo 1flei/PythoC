@@ -18,7 +18,6 @@ Key benefits:
 from collections import deque
 from typing import Optional, Dict, List, Tuple, Any, TYPE_CHECKING
 from dataclasses import dataclass, field
-from llvmlite import ir
 import ast
 
 from ..cfg import CFG, CFGBlock, CFGEdge
@@ -32,7 +31,7 @@ from ..logger import logger
 from ..source import ast_location
 from .pcir import (
     VReg, VRegPhi, VRegSwitch, SentinelBlock, PCIRInst,
-    infer_result_type, resolve_arg,
+    fold_instruction, infer_result_type, resolve_arg,
 )
 
 if TYPE_CHECKING:
@@ -132,10 +131,7 @@ class ControlFlowBuilder:
         entry_sentinel = SentinelBlock(self._entry_block.id, "entry")
         self._block_map[self._entry_block.id] = entry_sentinel
 
-        # Tag the real entry ir.Block with the CFG block ID so that
-        # code accessing current_function.entry_basic_block can map back to CFG
-        if real_builder and real_builder.block:
-            real_builder.block._cfg_block_id = self._entry_block.id
+        self._entry_backend_block = real_builder.block if real_builder is not None else None
 
         # Store the block label names for creating real blocks during replay
         self._block_labels: Dict[int, str] = {self._entry_block.id: "entry"}
@@ -144,6 +140,8 @@ class ControlFlowBuilder:
         self._terminated: Dict[int, bool] = {self._entry_block.id: False}
 
         self._required_unreachable: Dict[int, Tuple[str, ast.AST]] = {}
+        self._block_address_sites: List[Tuple[int, str, ast.Call]] = []
+        self._block_address_symbols = {}
         self._rejected_generator_filters: Dict[int, ast.AST] = {}
 
         # Pending forward gotos (opaque objects with .block, .label_name, etc.)
@@ -174,23 +172,6 @@ class ControlFlowBuilder:
         self._next_vreg_id += 1
         return vid
 
-    def _make_debug_location(self, node: Optional[ast.AST]):
-        """Create a DILocation for an AST node, or None if not applicable."""
-        if self._debug_subprogram is None or node is None:
-            return None
-        line = getattr(node, 'lineno', None)
-        if line is None:
-            return None
-        col = getattr(node, 'col_offset', 0) or 0
-        return self._real_builder.ir_builder.module.add_debug_info(
-            'DILocation',
-            {
-                'line': line + self._debug_line_offset,
-                'column': col + 1,
-                'scope': self._debug_subprogram,
-            },
-        )
-
     def __getattr__(self, name):
         """Record PCIR instruction instead of delegating to real builder.
 
@@ -201,27 +182,20 @@ class ControlFlowBuilder:
             # After emission, delegate to real builder
             return getattr(self._real_builder, name)
 
-        # During build phase: return a PCIR recorder
-        def _record(*args, **kwargs):
-            from ..llvm_extensions import fold_instruction
-            folded = fold_instruction(name, args, inbounds=kwargs.get('inbounds', False))
-            if folded is not None:
-                return folded
-            infer_kwargs = dict(kwargs)
-            if self._visitor is not None and getattr(self._visitor, 'module', None) is not None:
-                infer_kwargs['_module_context'] = self._visitor.module.context
-            result_type = infer_result_type(name, args, infer_kwargs)
-            if result_type is not None:
-                vreg = VReg(result_type, id=self._alloc_vreg_id())
-                inst = PCIRInst(op=name, args=args, kwargs=kwargs, result=vreg)
-            else:
-                vreg = None
-                inst = PCIRInst(op=name, args=args, kwargs=kwargs, result=None)
+        return lambda *args, **kwargs: self._record_instruction(name, *args, **kwargs)
 
-            self._append_pcir(inst)
-            return vreg
-
-        return _record
+    def _record_instruction(self, op, *args, **kwargs):
+        folded = fold_instruction(op, args, inbounds=kwargs.get('inbounds', False))
+        if folded is not None:
+            return folded
+        infer_kwargs = dict(kwargs)
+        module = getattr(self._visitor, 'module', None)
+        if module is not None:
+            infer_kwargs['_module_context'] = module.context
+        result_type = infer_result_type(op, args, infer_kwargs)
+        result = None if result_type is None else VReg(result_type, id=self._alloc_vreg_id())
+        self._append_pcir(PCIRInst(op, args, kwargs, result))
+        return result
 
     def alloca_in_entry(self, typ, name):
         block = self.block
@@ -273,19 +247,6 @@ class ControlFlowBuilder:
         return self._block_map.get(self._current_block_id)
 
     @property
-    def ir_builder(self):
-        """Get the underlying llvmlite IRBuilder.
-
-        During build phase, this is still accessible for operations that need it
-        (e.g., parameter initialization in compiler.py which happens before PCIR).
-        """
-        return self._real_builder.ir_builder
-
-    @property
-    def current_function(self) -> ir.Function:
-        return self._visitor.current_function
-
-    @property
     def current_block(self):
         """Get the current block."""
         if self._emitted:
@@ -300,8 +261,7 @@ class ControlFlowBuilder:
         """Check if current block is already terminated."""
         if self._emitted:
             cfg_terminated = self._terminated.get(self._current_block_id, False)
-            ir_terminated = self._real_builder.block.is_terminated
-            return cfg_terminated or ir_terminated
+            return cfg_terminated or self._real_builder.is_terminated()
         return self._terminated.get(self._current_block_id, False)
 
     def lower_expression(self, lower, *args):
@@ -337,9 +297,8 @@ class ControlFlowBuilder:
         """Get CFG block ID for a block (SentinelBlock or ir.Block)."""
         if isinstance(block, SentinelBlock):
             return block._cfg_block_id
-        if hasattr(block, '_cfg_block_id'):
-            return block._cfg_block_id
-        # Fallback: search in map
+        if block is not None and block is self._entry_backend_block:
+            return self._entry_block.id
         for cfg_id, mapped_block in self._block_map.items():
             if mapped_block is block:
                 return cfg_id
@@ -405,6 +364,38 @@ class ControlFlowBuilder:
 
         logger.debug(f"CFG: branch {src_id} -> {dst_id} [{kind}]")
 
+    def _block_entry_address(self, name: str, node: ast.Call, require_entry: bool):
+        """Reserve a block symbol for an address used before its declaration."""
+        if require_entry:
+            self._block_address_sites.append((self._current_block_id, name, node))
+        if name not in self._block_address_symbols:
+            block, constant = self._real_builder.reserve_block_address(f"label.address.{name}")
+            self._block_address_symbols[name] = (block, constant, node)
+        return self._block_address_symbols[name][1]
+
+    def _resolve_address_symbols(self):
+        addresses = {}
+        for name, (_, _, node) in self._block_address_symbols.items():
+            entry = self._visitor.scope_manager._named_label_entry(name)
+            if entry is None:
+                logger.error(f"Unknown addressable label {name!r}", node=node,
+                             exc_type=SyntaxError)
+            addresses[name] = self._get_cfg_block_id(entry)
+        return addresses
+
+    def _check_block_address_entries(self, addresses):
+        if not self._block_address_sites:
+            return
+        reachable_without_label = {}
+        live = self._cfg.get_reachable_blocks()
+        for block, name, node in self._block_address_sites:
+            if name not in reachable_without_label:
+                reachable_without_label[name] = self._cfg.get_reachable_blocks(
+                    excluding=addresses[name])
+            if block in live and block in reachable_without_label[name]:
+                logger.error(f"Label {name!r} must be entered before taking its address",
+                             node=node, exc_type=SyntaxError)
+
     def cbranch(self, condition, true_block, false_block):
         """Record a conditional branch (CFG + PCIR)."""
         src_id = self._current_block_id
@@ -420,6 +411,25 @@ class ControlFlowBuilder:
         self._append_pcir(PCIRInst(op='cbranch', args=(condition, true_block, false_block), kwargs={}))
 
         logger.debug(f"CFG: cbranch {src_id} -> T:{true_id}, F:{false_id}")
+
+    def indirect_branch(self, address, destinations):
+        source = self._current_block_id
+        for target in destinations:
+            self._cfg.add_edge(source, self._get_cfg_block_id(target), kind='goto')
+        self._terminated[source] = True
+        self._append_pcir(PCIRInst('indirect_branch', (address, destinations)))
+
+    def branch_inline_asm(self, assembly, constraints, args, *, fallthrough, targets,
+                          **options):
+        source = self._current_block_id
+        self._cfg.add_edge(source, self._get_cfg_block_id(fallthrough), kind='sequential')
+        for target in targets:
+            self._cfg.add_edge(source, self._get_cfg_block_id(target), kind='goto')
+        self._terminated[source] = True
+        return self._record_instruction(
+            'call_inline_asm', assembly, constraints, args,
+            fallthrough=fallthrough, targets=targets, **options,
+        )
 
     def unreachable(self):
         """Record an unreachable instruction."""
@@ -564,7 +574,7 @@ class ControlFlowBuilder:
                 self._cfg.add_edge(src_id, dst_id, kind='branch_true')
                 logger.debug(f"CFG: switch case {src_id} -> {dst_id}")
 
-            switch_instr.add_case(value, block)
+            self._real_builder.add_switch_case(switch_instr, value, block)
 
     def add_stmt(self, stmt: ast.stmt):
         """Record an AST statement in the current CFG block."""
@@ -856,27 +866,21 @@ class ControlFlowBuilder:
         assert self._finalized, "Must call finalize() before emit_ir()"
         assert not self._emitted, "emit_ir() already called"
 
-        # Step 1: Create real ir.Blocks for all CFG blocks (except entry and exit)
-        real_block_map: Dict[int, ir.Block] = {}
+        builder = self._real_builder
+        real_block_map = {self._entry_block.id: self._entry_backend_block}
 
-        # Entry block already exists (it's the function's entry block)
-        entry_ir_block = self._real_builder.block
-        if entry_ir_block is None:
-            # Fallback: get entry from function
-            entry_ir_block = self.current_function.entry_basic_block
-        real_block_map[self._entry_block.id] = entry_ir_block
-        entry_ir_block._cfg_block_id = self._entry_block.id
-
-        # Create ir.Blocks for all other CFG blocks (in creation order, skip exit block)
+        addresses = self._resolve_address_symbols()
+        self._check_block_address_entries(addresses)
+        address_symbols = {block_id: self._block_address_symbols[name][0]
+                           for name, block_id in addresses.items()}
         for block_id in sorted(self._cfg.blocks.keys()):
             if block_id == self._entry_block.id:
                 continue
             if block_id == self._exit_block.id:
                 continue
-            label = self._block_labels.get(block_id, f"block_{block_id}")
-            ir_block = self.current_function.append_basic_block(label)
-            ir_block._cfg_block_id = block_id
-            real_block_map[block_id] = ir_block
+            real_block_map[block_id] = builder.append_block(
+                self._block_labels[block_id], reserved=address_symbols.get(block_id),
+            )
 
         # Step 2: Update block_map to point to real blocks
         self._block_map = real_block_map
@@ -893,8 +897,8 @@ class ControlFlowBuilder:
         # CFG block as predecessor, so they must resolve to that final real
         # block (the one that actually branches to the phi's parent), while
         # branch/switch targets keep resolving to the block's entry real block.
-        phi_pred_map: Dict[int, ir.Block] = dict(real_block_map)
-
+        phi_pred_map = dict(real_block_map)
+        replay = builder.prepare_pcir_replay(self._cfg.blocks.values())
         ordered = self._cfg.topological_order()
         reachable_ids = {block.id for block in ordered}
         ordered.extend(self._cfg.blocks[block_id]
@@ -904,83 +908,53 @@ class ControlFlowBuilder:
             block_id = cfg_block.id
             if block_id == self._exit_block.id:
                 continue
-            if block_id not in real_block_map:
-                continue
-
-            ir_block = real_block_map[block_id]
-
-            # Position at the real block
-            self._real_builder.position_at_end(ir_block)
+            builder.position_at_end(real_block_map[block_id])
 
             for inst in cfg_block.pcir:
-                self._replay_inst(inst, real_block_map, phi_nodes, switch_nodes)
+                self._replay_inst(inst, real_block_map, phi_nodes, switch_nodes, replay)
 
-            if self._real_builder.block is not None:
-                phi_pred_map[block_id] = self._real_builder.block
+            phi_pred_map[block_id] = builder.block
 
         # Step 4: Replay PHI incoming edges
         for vphi, real_phi in phi_nodes:
             for value, block in vphi._incomings:
                 resolved_value = resolve_arg(value, real_block_map)
                 resolved_block = resolve_arg(block, phi_pred_map)
-                real_phi.add_incoming(resolved_value, resolved_block)
+                builder.add_phi_incoming(real_phi, resolved_value, resolved_block)
 
         # Step 5: Replay switch cases
         for vswitch, real_switch in switch_nodes:
             for value, block in vswitch._cases:
                 resolved_value = resolve_arg(value, real_block_map)
                 resolved_block = resolve_arg(block, real_block_map)
-                real_switch.add_case(resolved_value, resolved_block)
+                builder.add_switch_case(real_switch, resolved_value, resolved_block)
 
-        # Step 6: Patch unterminated IR blocks
-        raw = self._real_builder.ir_builder
-        ret_type = self.current_function.function_type.return_type
-        blocks_cleaned = 0
-        for block in self.current_function.blocks:
-            if not block.is_terminated:
-                raw.position_at_end(block)
-                if isinstance(ret_type, ir.VoidType):
-                    raw.ret_void()
-                else:
-                    raw.unreachable()
-                blocks_cleaned += 1
-        if blocks_cleaned > 0:
-            logger.debug(
-                f"Patched {blocks_cleaned} unterminated blocks in "
-                f"{self.current_function.name}"
-            )
+        for block in address_symbols.values():
+            builder.preserve_block_entry(block)
+        builder.finish_unterminated_blocks()
 
         self._emitted = True
         logger.debug(f"PCIR emit_ir completed for {self._func_name}")
 
-    def _replay_inst(self, inst: PCIRInst, block_map: Dict[int, ir.Block],
-                     phi_nodes: list, switch_nodes: list):
-        """Replay a single PCIR instruction on the real builder."""
-        op = inst.op
-
-        # Attach the current source location to the next emitted instruction.
+    def _replay_inst(self, inst, block_map, phi_nodes, switch_nodes, replay):
         if self._debug_subprogram is not None:
-            loc = self._make_debug_location(inst.node)
-            self._real_builder.ir_builder.debug_metadata = loc
-
-        # Resolve all args
+            line = getattr(inst.node, 'lineno', None)
+            column = getattr(inst.node, 'col_offset', 0) or 0
+            self._real_builder.set_debug_location(
+                self._debug_subprogram,
+                None if line is None else line + self._debug_line_offset,
+                column + 1,
+            )
         resolved_args = tuple(resolve_arg(a, block_map) for a in inst.args)
         resolved_kwargs = {k: resolve_arg(v, block_map) for k, v in inst.kwargs.items()}
+        result = replay(inst, resolved_args, resolved_kwargs)
 
-        # Call the real builder method
-        method = getattr(self._real_builder, op)
-        result = method(*resolved_args, **resolved_kwargs)
-
-        # Map result to VReg
         if inst.result is not None:
+            inst.result.set_resolved(result)
             if isinstance(inst.result, VRegPhi):
-                inst.result.set_resolved(result)
                 phi_nodes.append((inst.result, result))
             elif isinstance(inst.result, VRegSwitch):
-                inst.result.set_resolved(result)
                 switch_nodes.append((inst.result, result))
-            elif isinstance(inst.result, VReg):
-                inst.result.set_resolved(result)
 
     def run_cfg_linear_check(self, function_node, initial_snapshot: LinearSnapshot = None) -> bool:
         from ..cfg.linear_checker import LinearChecker

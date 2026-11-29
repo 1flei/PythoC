@@ -10,9 +10,64 @@ from decimal import Context, Decimal, ROUND_HALF_EVEN, localcontext
 from fractions import Fraction
 import math
 import operator
+import copy
 import struct
 
 from llvmlite import ir
+from llvmlite.ir.values import _escape_string
+
+
+class _NativeFunctionAttributes(ir.FunctionAttributes):
+    """Serialize LLVM attributes that llvmlite's interface cannot express."""
+
+    # llvmlite 0.46 lists the misspelling 'sspreg'.
+    _known = ir.FunctionAttributes._known | {'sspreq'}
+
+    def __init__(self, attributes, strings=None):
+        super().__init__(attributes)
+        self.alignstack = attributes.alignstack
+        self.personality = attributes.personality
+        self.strings = {**getattr(attributes, 'strings', {}), **(strings or {})}
+
+    def __bool__(self):
+        return bool(len(self) or self.strings)
+
+    def _to_list(self, ret_type):
+        return [
+            *(f'"{_escape_string(key)}"="{_escape_string(value)}"' for key, value in self.strings.items()),
+            *super()._to_list(ret_type),
+        ]
+
+
+def _add_function_attributes(function, attributes):
+    if not attributes:
+        return
+    if not isinstance(function.attributes, _NativeFunctionAttributes):
+        function.attributes = _NativeFunctionAttributes(function.attributes)
+    for name in attributes:
+        function.attributes.add(name)
+
+
+class ReturnAttributedCall(ir.instructions.CallInstr):
+    """Serialize call return attributes missing from llvmlite's call API."""
+
+    def __init__(self, *args, return_attributes, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.return_attributes = copy.copy(return_attributes)
+
+    def _descr(self, buf, add_metadata):
+        rendered = []
+        super()._descr(rendered, add_metadata)
+        if not self.return_attributes:
+            buf.extend(rendered)
+            return
+        prefix = self.opname + ' '
+        if self.cconv:
+            prefix += self.cconv + ' '
+        assert rendered[0].startswith(prefix)
+        attributes = ' '.join(self.return_attributes._to_list(self.type))
+        buf.append(prefix + attributes + ' ' + rendered[0][len(prefix):])
+        buf.extend(rendered[1:])
 
 
 @dataclass(frozen=True)
@@ -388,7 +443,7 @@ def negate(builder, value, name=''):
             else builder.fneg(value, name=name))
 
 
-def binary(builder, operation, left, right, name=''):
+def binary(builder, operation, left, right, name='', *, flags=()):
     fmt = format_for_type(left.type)
     a = _constant_value(left) if fmt is not None else None
     b = _constant_value(right) if fmt is not None else None
@@ -404,10 +459,10 @@ def binary(builder, operation, left, right, name=''):
             else:
                 result = -math.inf if a.negative != b.negative else math.inf
         return constant(left.type, result)
-    return getattr(builder, operation)(left, right, name=name)
+    return getattr(builder, operation)(left, right, name=name, flags=flags)
 
 
-def compare(builder, operation, left, right, *, ordered, name=''):
+def compare(builder, operation, left, right, *, ordered, name='', flags=()):
     fmt = format_for_type(left.type)
     a = _constant_value(left) if fmt is not None else None
     b = _constant_value(right) if fmt is not None else None
@@ -427,7 +482,7 @@ def compare(builder, operation, left, right, *, ordered, name=''):
             result = not ordered if unordered else operations[operation](a, b)
         return ir.Constant(ir.IntType(1), int(result))
     method = builder.fcmp_ordered if ordered else builder.fcmp_unordered
-    return method(operation, left, right, name=name)
+    return method(operation, left, right, name=name, flags=flags)
 
 
 def convert(builder, value, target, *, source_unsigned=False,
@@ -466,8 +521,9 @@ def convert(builder, value, target, *, source_unsigned=False,
         common = next(fmt for fmt in FLOAT_FORMATS
                       if fmt.contains(source_format) and fmt.contains(target_format))
         return builder.fptrunc(builder.fpext(value, common.llvm_type), target)
-    if isinstance(value, ir.Constant) and isinstance(value.constant, int):
-        integer = value.constant & ((1 << value.type.width) - 1)
+    immediate = integer_immediate(value)
+    if immediate is not None:
+        integer = immediate & ((1 << value.type.width) - 1)
         if not source_unsigned and integer & (1 << (value.type.width - 1)):
             integer -= 1 << value.type.width
         return constant(target, integer)
@@ -537,7 +593,8 @@ def fold_pointer_to_integer(value, target):
     return None
 
 
-def _integer_immediate(value):
+def integer_immediate(value):
+    """Read numeric integer bits from a backend literal, if present."""
     if isinstance(value, ir.Constant) and isinstance(value.type, ir.IntType):
         if isinstance(value.constant, int):
             return value.constant
@@ -557,7 +614,7 @@ def fold_instruction(operation, args, *, inbounds=False):
         return fold_pointer_to_integer(*args[:2])
     if operation in _WRAPPING_INT_BINOPS:
         left, right = args[:2]
-        a, b = _integer_immediate(left), _integer_immediate(right)
+        a, b = integer_immediate(left), integer_immediate(right)
         if left.type == right.type and a is not None and b is not None:
             value = _WRAPPING_INT_BINOPS[operation](a, b)
             return ir.Constant(left.type, value & ((1 << left.type.width) - 1))

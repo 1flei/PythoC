@@ -66,6 +66,34 @@ class TestExpressionContinuation(unittest.TestCase):
 
 
 class TestPCIRReplayOrder(unittest.TestCase):
+    def test_indirect_branch_records_all_edges_before_replay(self):
+        module = ir.Module()
+        signature = ir.FunctionType(ir.VoidType(), [ir.IntType(8).as_pointer()])
+        function = ir.Function(module, signature, 'computed_branch')
+        entry = function.append_basic_block('entry')
+        visitor = LLVMIRVisitor(module=module)
+        visitor.current_function = function
+        builder = ControlFlowBuilder(LLVMBuilder(ir.IRBuilder(entry)), visitor)
+        visitor.builder = builder
+
+        left = builder.create_block('left')
+        right = builder.create_block('right')
+        builder.indirect_branch(function.args[0], [left, right])
+        self.assertTrue(builder.is_terminated())
+        self.assertFalse(entry.is_terminated)
+        successors = builder.cfg.get_successors(builder.cfg.entry_id)
+        self.assertEqual([edge.target_id for edge in successors],
+                         [left._cfg_block_id, right._cfg_block_id])
+        self.assertEqual([edge.kind for edge in successors], ['goto', 'goto'])
+
+        for target in (left, right):
+            builder.position_at_end(target)
+            builder.ret_void()
+        builder.finalize()
+        builder.emit_ir()
+        self.assertEqual(entry.terminator.opname, 'indirectbr')
+        binding.parse_assembly(str(module)).verify()
+
     def test_merge_values_preserves_type_and_only_emits_phi_for_multiple_edges(self):
         module = ir.Module()
         signature = ir.FunctionType(ir.IntType(32), [ir.IntType(1)])

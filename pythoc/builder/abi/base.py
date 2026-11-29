@@ -34,6 +34,7 @@ class CoercedType:
     coerced_type: Optional[ir.Type] = None
     original_type: Optional[ir.Type] = None
     is_return: bool = False
+    extension: Optional[str] = None
     
     @property
     def needs_coercion(self) -> bool:
@@ -98,7 +99,7 @@ class ABIInfo(ABC):
     def _classify(self, pc_type, llvm_type, module_context, *, is_return) -> CoercedType:
         """Classify a PythoC type and its derived LLVM storage."""
 
-    def classify_signature(self, param_types, return_type, module_context):
+    def classify_signature(self, param_types, return_type, module_context, *, var_arg=False):
         result = self.classify_return_type(return_type, module_context)
         args = (self.classify_argument_type(pc_type, module_context)
                 for pc_type in param_types)

@@ -265,26 +265,6 @@ def _native_member_address(visitor, owner, name, pc_type, spec, node):
     return value
 
 
-def _retain_static_definition(value):
-    from llvmlite import ir
-
-    module = value.parent
-    byte_pointer = ir.IntType(8).as_pointer()
-    name = 'llvm.compiler.used'
-    retained = module.globals.get(name)
-    addresses = list(retained.initializer.constant) if retained is not None else []
-    addresses.append(value.bitcast(byte_pointer))
-    array_type = ir.ArrayType(byte_pointer, len(addresses))
-    if retained is None:
-        retained = ir.GlobalVariable(module, array_type, name)
-        retained.linkage = 'appending'
-        retained.section = 'llvm.metadata'
-    else:
-        retained.type = array_type.as_pointer()
-        retained.value_type = array_type
-    retained.initializer = ir.Constant(array_type, addresses)
-
-
 def _static_initializer_visitor(compiler, group_key, namespace=None):
     from llvmlite import ir
     from ..ast_visitor import LLVMIRVisitor
@@ -347,8 +327,11 @@ def _record_storage_layout(typ, seen, records):
 
 def emit_static_definitions(compiler, group_key, definitions):
     """Lower source-owned static definitions."""
-    from ..ir_helpers import define_storage_address, is_const, is_thread_local
-    from ..type_descriptor import validate_static_storage
+    from ..ir_helpers import (
+        define_storage_address, is_const, is_thread_local, is_volatile,
+        retain_native_definition,
+    )
+    from ..type_descriptor import _contains_storage, validate_static_storage
     from ..type_graph import require_prepared_type
     from ..build.deps import get_dependency_tracker
 
@@ -383,10 +366,13 @@ def emit_static_definitions(compiler, group_key, definitions):
                 initializer = declaration.value if declaration is not None else None
                 value.initializer = _native_static_initializer(
                     visitor, name, pc_type, spec.initializer, initializer or node)
-                value.global_constant = linkage != 'common' and is_const(pc_type)
+                value.global_constant = (
+                    linkage != 'common' and is_const(pc_type)
+                    and not _contains_storage(pc_type, is_volatile)
+                )
                 value._pc_static_definition = definition
                 if spec.used:
-                    _retain_static_definition(value)
+                    retain_native_definition(value)
             elif getattr(value, '_pc_static_definition', None) is not definition:
                 logger.error(f'Duplicate definition of static member symbol {value.name!r}',
                              node=node, exc_type=ValueError)
