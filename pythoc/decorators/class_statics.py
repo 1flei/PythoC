@@ -329,7 +329,7 @@ def emit_static_definitions(compiler, group_key, definitions):
     """Lower source-owned static definitions."""
     from ..ir_helpers import (
         define_storage_address, is_const, is_thread_local, is_volatile,
-        retain_native_definition,
+        set_native_definition_properties,
     )
     from ..type_descriptor import _contains_storage, validate_static_storage
     from ..type_graph import require_prepared_type
@@ -359,10 +359,6 @@ def emit_static_definitions(compiler, group_key, definitions):
             value = _native_member_address(visitor, owner, name, pc_type, spec, node)
             if value.initializer is None:
                 value.linkage = '' if linkage == 'external' else linkage
-                if spec.alignment is not None:
-                    value.align = spec.alignment
-                if spec.section is not None:
-                    value.section = spec.section
                 initializer = declaration.value if declaration is not None else None
                 value.initializer = _native_static_initializer(
                     visitor, name, pc_type, spec.initializer, initializer or node)
@@ -371,8 +367,7 @@ def emit_static_definitions(compiler, group_key, definitions):
                     and not _contains_storage(pc_type, is_volatile)
                 )
                 value._pc_static_definition = definition
-                if spec.used:
-                    retain_native_definition(value)
+                set_native_definition_properties(value, spec.alignment, spec.section, spec.used)
             elif getattr(value, '_pc_static_definition', None) is not definition:
                 logger.error(f'Duplicate definition of static member symbol {value.name!r}',
                              node=node, exc_type=ValueError)

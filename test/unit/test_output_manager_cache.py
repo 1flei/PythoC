@@ -115,6 +115,24 @@ class TestCachedObjectCoversPendingSymbols(unittest.TestCase):
                 self.group_key, self._group(['aaa']))
         )
 
+    def test_external_emitter_requires_identity_before_reusing_default_object(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from pythoc.config import config
+        from pythoc.logger import logger
+
+        self._save_cached_deps(['aaa'])
+        group = self._group(['aaa'])
+        emitter = SimpleNamespace(emit=Mock())
+        with (config.override(_object_emitter=emitter),
+              patch.object(logger, 'raise_on_error', True)):
+            with self.assertRaisesRegex(ValueError, 'requires a nonempty identity'):
+                self.om._cached_object_covers_pending_symbols(self.group_key, group)
+            emitter.identity = 'test-emitter'
+            self.assertFalse(self.om._cached_object_covers_pending_symbols(self.group_key, group))
+            self._save_cached_deps(['aaa'])
+            self.assertTrue(self.om._cached_object_covers_pending_symbols(self.group_key, group))
+
     def test_changed_optimization_level_is_not_covered(self):
         from pythoc.config import config
         self._save_cached_deps(['aaa'])

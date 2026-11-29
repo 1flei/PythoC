@@ -295,6 +295,8 @@ def _write_manifest(path: str, manifest: dict) -> str:
 
 
 def _python_boundary_failure(info):
+    if info.native_abi is not None:
+        return 'An explicit native signature requires a compiled caller'
     from .type_descriptor import contains_refinement_storage
     for name in info.param_names:
         if contains_refinement_storage(info.param_type_hints.get(name)):

@@ -356,7 +356,7 @@ class AbstractBuilder(ABC):
     @abstractmethod
     def call(self, fn: Any, args: List[Any], name: str = "",
              return_type_hint: Any = None, arg_type_hints: List[Any] = None,
-             cconv: Optional[str] = None) -> Any:
+             cconv: Optional[str] = None, *, native_abi=None) -> Any:
         """Call a function.
         
         Args:

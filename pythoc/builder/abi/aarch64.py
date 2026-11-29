@@ -7,7 +7,8 @@ from ...llvm_extensions import format_for_type
 
 
 class AArch64ABI(ABIInfo):
-    def __init__(self, *, use_adjusted_argument_alignment=False):
+    def __init__(self, *, use_adjusted_argument_alignment=False, triple=None):
+        super().__init__(triple=triple)
         self._use_adjusted_argument_alignment = use_adjusted_argument_alignment
 
     def uses_byval_for_indirect_args(self) -> bool:

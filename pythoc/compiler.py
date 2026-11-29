@@ -37,12 +37,29 @@ binding.initialize_native_asmparser()
 
 
 
+def _object_emitter_identity(emitter):
+    if emitter is not None:
+        identity = getattr(emitter, 'identity', None)
+        if not isinstance(identity, str) or not identity:
+            logger.error('An external object emitter requires a nonempty identity',
+                         exc_type=ValueError)
+        return identity
+    return ''
+
+
 def object_codegen_settings():
     """The target and object settings that determine binary compatibility."""
     settings = (config._relocation_model, config._frame_pointer,
-                config._elf_data_sections, config._emit_storage_readers)
+                config._emit_storage_readers)
     return (configured_target_triple(), config._object_module_flags,
-            getattr(config._object_emitter, 'identity', ''), settings)
+            _object_emitter_identity(config._object_emitter), settings)
+
+
+_NATIVE_OPTIONS = (
+    '_target_triple', 'target_cpu', 'target_features', '_object_module_flags',
+    '_object_emitter', '_relocation_model', '_frame_pointer', '_emit_storage_readers',
+    '_opt_size', '_fast_math', '_discard_unused_definitions',
+)
 
 
 @dataclass
@@ -61,7 +78,7 @@ class _ResolvedFunctionDeclaration:
 class LLVMCompiler:
     """Enhanced LLVM compiler using llvmlite"""
     
-    def __init__(self, user_globals=None):
+    def __init__(self, user_globals=None, *, native_options=None):
         self.module = None
         self.compiled_functions = []
         # Optimized IR text cache, invalidated whenever a new body is added.
@@ -69,7 +86,20 @@ class LLVMCompiler:
         self._debug_info = None
 
         self.user_globals = user_globals or {}  # User code's global namespace
-        self.create_module()
+        self._native_options = (
+            {name: getattr(config, name) for name in _NATIVE_OPTIONS}
+            if native_options is None else native_options
+        )
+        with self.native_scope():
+            self.object_settings = object_codegen_settings()
+            self.machine_identity = target_machine_identity()
+            self.create_module()
+
+    def native_scope(self):
+        return config.override(**self._native_options)
+
+    def scratch(self):
+        return LLVMCompiler(self.user_globals, native_options=self._native_options)
 
     def update_globals(self, user_globals):
         """Update user globals"""
@@ -257,12 +287,14 @@ class LLVMCompiler:
         # pythoc functions must use C ABI so they can be called from C via function pointers
         from .builder import LLVMBuilder
         temp_builder = LLVMBuilder()
+        func_info = getattr(getattr(func_state, 'wrapper', None), '_func_info', None)
         func_wrapper = temp_builder.declare_function(
             self.module, ast_node.name,
             [resolved_decl.param_type_hints[name] for name in resolved_decl.param_names],
             resolved_decl.return_type_hint,
             var_arg=resolved_decl.has_llvm_varargs,
             existing_func=existing_func,
+            native_abi=func_info.native_abi if func_info is not None else None,
         )
         logger.debug(f"After declare_function: ir_function.args types={[a.type for a in func_wrapper.ir_function.args]}")
         logger.debug(f"param_coercion_info={func_wrapper.param_coercion_info}")
@@ -273,7 +305,6 @@ class LLVMCompiler:
         # to the definition. Cross-module declarations keep the default
         # external linkage; only the definition's linkage controls how the
         # symbol is emitted into the object file.
-        func_info = getattr(getattr(func_state, 'wrapper', None), '_func_info', None)
         if func_info is not None:
             from .ir_helpers import llvm_symbol_prefix
             llvm_function.linkage = llvm_symbol_prefix(func_info.linkage, func_info.visibility)
@@ -597,11 +628,7 @@ class LLVMCompiler:
         from llvmlite.ir.values import _escape_string
 
         assembly = getattr(self.module, '_pc_module_asm', ())
-        module = self.module
-        if config._elf_data_sections:
-            from .elf_sections import split_data_sections
-            module = split_data_sections(module)
-        return render_native_module(module) + ''.join(
+        return render_native_module(self.module) + ''.join(
             f'\nmodule asm "{_escape_string(text)}"\n' for text in assembly)
 
     def save_ir_to_file(self, filename: str):
@@ -658,8 +685,9 @@ class LLVMCompiler:
         # Use optimized IR if available, otherwise use original module
         ir_to_compile = self.get_ir()
         
-        if config._object_emitter is not None:
-            config._object_emitter.emit(ir_to_compile, filename)
+        emitter = self._native_options['_object_emitter']
+        if emitter is not None:
+            emitter.emit(ir_to_compile, filename)
             return
 
         # Parse the IR

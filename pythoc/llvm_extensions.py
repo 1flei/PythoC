@@ -23,20 +23,26 @@ class _NativeFunctionAttributes(ir.FunctionAttributes):
     # llvmlite 0.46 lists the misspelling 'sspreg'.
     _known = ir.FunctionAttributes._known | {'sspreq'}
 
-    def __init__(self, attributes, strings=None):
+    def __init__(self, attributes, strings=None, *, alignment=None):
         super().__init__(attributes)
         self.alignstack = attributes.alignstack
         self.personality = attributes.personality
         self.strings = {**getattr(attributes, 'strings', {}), **(strings or {})}
+        self.alignment = (getattr(attributes, 'alignment', None)
+                          if alignment is None else alignment)
 
     def __bool__(self):
-        return bool(len(self) or self.strings)
+        return bool(len(self) or self.strings or self.alignment or self.alignstack
+                    or self.personality)
 
     def _to_list(self, ret_type):
-        return [
+        attributes = [
             *(f'"{_escape_string(key)}"="{_escape_string(value)}"' for key, value in self.strings.items()),
             *super()._to_list(ret_type),
         ]
+        if self.alignment is not None:
+            attributes.append(f'align {self.alignment}')
+        return attributes
 
 
 def _add_function_attributes(function, attributes):

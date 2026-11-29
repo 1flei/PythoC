@@ -18,6 +18,7 @@ class func(BuiltinType):
     has_llvm_varargs = False  # Whether the function uses bare LLVM/C varargs
     has_kwargs = False   # Whether the function was declared with **kwargs: T
     calling_convention = 'cdecl'
+    _native_abi = None
 
     @classmethod
     def _get_parameter_names(cls):
@@ -71,6 +72,8 @@ class func(BuiltinType):
         Returns CFUNCTYPE for typed function pointers, c_void_p for untyped.
         """
         import ctypes
+        if cls._native_abi is not None:
+            return ctypes.c_void_p
 
         if cls.param_types is None or cls.return_type is None:
             return ctypes.c_void_p
@@ -174,7 +177,8 @@ class func(BuiltinType):
         arg_type_hints = list(cls.param_types)
         if is_varargs:
             for extra_arg in args[len(cls.param_types):]:
-                promoted = cls._promote_vararg(visitor, extra_arg, node)
+                promoted = (cls._promote_vararg(visitor, extra_arg, node)
+                            if cls._native_abi is None else extra_arg)
                 converted_args.append(ensure_ir(promoted))
                 arg_type_hints.append(promoted.type_hint)
 
@@ -196,6 +200,7 @@ class func(BuiltinType):
             return_type_hint=cls.return_type,
             arg_type_hints=arg_type_hints,
             cconv='x86_stdcallcc' if cls.calling_convention == 'stdcall' else None,
+            native_abi=cls._native_abi,
         )
         # Wrap result with return type hint (tracking happens in visit_expression)
         return wrap_value(result, kind="value", type_hint=cls.return_type)
@@ -234,6 +239,12 @@ class func(BuiltinType):
         if cls.param_types is None:
             logger.error('Function values require a specialized func[...] type',
                          exc_type=TypeError)
+        if cls._native_abi is not None:
+            from ..builder.llvm_c_builder import native_function_type
+
+            return native_function_type(
+                cls.param_types, cls.return_type, module_context, cls.has_llvm_varargs,
+            )
         from ..builder.abi import get_target_abi
 
         signature = get_target_abi().classify_signature(
@@ -250,7 +261,13 @@ class func(BuiltinType):
         if all(a is b for a, b in zip(original, resolved)):
             return cls
         names = (*cls._get_parameter_names(), None)
-        return cls.handle_type_subscript(tuple(zip(names, resolved)), node=None)
+        result = cls.handle_type_subscript(tuple(zip(names, resolved)), node=None)
+        result.calling_convention = cls.calling_convention
+        result.has_varargs = cls.has_varargs
+        result.has_llvm_varargs = cls.has_llvm_varargs
+        result.has_kwargs = cls.has_kwargs
+        result._native_abi = cls._native_abi
+        return result
 
     @classmethod
     def normalize_subscript_items(cls, items, node):

@@ -5,6 +5,7 @@ Defines the interface for ABI coercion of struct types.
 """
 
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Optional
@@ -69,13 +70,16 @@ class FunctionABI:
 
 class ABIInfo(ABC):
     """Abstract base class for ABI information.
-    
+
     Subclasses implement target-specific ABI rules for:
     - Struct return type coercion
     - Struct argument passing
     - Alignment requirements
     """
-    
+
+    def __init__(self, *, triple=None):
+        self._triple = triple
+
     def classify_return_type(self, pc_type, module_context) -> CoercedType:
         """Lower a PythoC return type to its C ABI representation."""
         return self._classify_type(pc_type, module_context, is_return=True)
@@ -85,15 +89,22 @@ class ABIInfo(ABC):
         return self._classify_type(pc_type, module_context, is_return=False)
 
     def _classify_type(self, pc_type, module_context, *, is_return):
+        from ...config import config
         from ...logger import logger
+        from ...target_layout import configured_target_triple
         from ...type_resolver import TypeResolver
 
-        pc_type = TypeResolver.resolve_type(pc_type, freeze=True)
-        if not hasattr(pc_type, 'get_llvm_type'):
-            logger.error(f'Expected a PythoC type in the C ABI signature, got {pc_type!r}',
-                         node=logger.current_location(), exc_type=TypeError)
-        llvm_type = pc_type.get_llvm_type(module_context)
-        return self._classify(pc_type, llvm_type, module_context, is_return=is_return)
+        scope = nullcontext()
+        if self._triple and self._triple != configured_target_triple():
+            # Composite PythoC types resolve their storage in the active target scope.
+            scope = config.override(_target_triple=self._triple)
+        with scope:
+            pc_type = TypeResolver.resolve_type(pc_type, freeze=True)
+            if not hasattr(pc_type, 'get_llvm_type'):
+                logger.error(f'Expected a PythoC type in the C ABI signature, got {pc_type!r}',
+                             node=logger.current_location(), exc_type=TypeError)
+            llvm_type = pc_type.get_llvm_type(module_context)
+            return self._classify(pc_type, llvm_type, module_context, is_return=is_return)
 
     @abstractmethod
     def _classify(self, pc_type, llvm_type, module_context, *, is_return) -> CoercedType:
@@ -113,14 +124,14 @@ class ABIInfo(ABC):
         if isinstance(llvm_type, ir.VoidType):
             return 0
         from ...target_layout import get_target_layout
-        return get_target_layout().primitive(llvm_type).allocation_size
+        return get_target_layout(self._triple).primitive(llvm_type).allocation_size
     
     def get_type_alignment(self, llvm_type: ir.Type) -> int:
         """Get the target ABI alignment of an LLVM ABI type."""
         if isinstance(llvm_type, ir.VoidType):
             return 1
         from ...target_layout import get_target_layout
-        return get_target_layout().primitive(llvm_type).alignment
+        return get_target_layout(self._triple).primitive(llvm_type).alignment
     
     def is_struct_type(self, llvm_type: ir.Type) -> bool:
         """Check if type is a struct type."""

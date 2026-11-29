@@ -6,13 +6,15 @@ from .base import ABIInfo, CoercedType, PassingKind
 
 
 class AArch32ABI(ABIInfo):
-    def __init__(self, *, vfp_arguments=False):
+    def __init__(self, *, vfp_arguments=False, triple=None):
+        super().__init__(triple=triple)
         self._vfp_arguments = vfp_arguments
 
     def classify_signature(self, param_types, return_type, module_context, *, var_arg=False):
         # AAPCS32 variadic procedures use the base calling convention.
         if var_arg and self._vfp_arguments:
-            return AArch32ABI().classify_signature(param_types, return_type, module_context)
+            return AArch32ABI(triple=self._triple).classify_signature(
+                param_types, return_type, module_context)
         return super().classify_signature(param_types, return_type, module_context)
 
     def _classify(self, pc_type, llvm_type, module_context, *, is_return):

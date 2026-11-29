@@ -247,7 +247,7 @@ class NullBuilder(AbstractBuilder):
     
     def call(self, fn: Any, args: List[Any], name: str = "",
              return_type_hint: Any = None, arg_type_hints: List[Any] = None,
-             cconv: Optional[str] = None) -> Any:
+             cconv: Optional[str] = None, *, native_abi=None) -> Any:
         self._raise_error("call")
     
     def call_inline_asm(self, assembly, constraints, args, *, return_type,

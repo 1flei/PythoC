@@ -21,7 +21,7 @@ class TestConfigSchema(unittest.TestCase):
             'fail_on_build_time_queue',
             '_opt_size', '_fast_math', '_discard_unused_definitions',
             '_target_triple', '_relocation_model', '_object_module_flags',
-            '_object_emitter', '_elf_data_sections', '_frame_pointer', '_emit_storage_readers',
+            '_object_emitter', '_frame_pointer', '_emit_storage_readers',
             'cimport_backend',
             'cimport_target', 'cimport_sysroot', 'libclang_path',
             'cimport_clang_args', 'cimport_include_path',

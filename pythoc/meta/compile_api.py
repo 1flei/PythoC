@@ -44,6 +44,7 @@ def compile_ast(
     attrs=None,
     linkage=None,
     visibility=None,
+    _native_abi=None,
     source_file=None,
     source_code=None,
     start_line=1,
@@ -287,6 +288,7 @@ def compile_ast(
         fn_attrs=fn_attrs,
         linkage=linkage,
         visibility=visibility,
+        native_abi=_native_abi,
     )
 
     from ..build.cache import function_registration_identity
@@ -360,6 +362,7 @@ def compile_ast(
             return_type=return_type_hint, user_globals=st.captured_symbols,
             suffix=st.compile_suffix, attrs=fn_attrs, linkage=linkage,
             visibility=visibility,
+            _native_abi=_native_abi,
             source_file=st.source_file, source_code=source_code, start_line=start_line,
             effect_suffix=effect_key, effect_scope=scope,
             _effect_override_names=override_names)

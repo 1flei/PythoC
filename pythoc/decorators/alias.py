@@ -40,7 +40,7 @@ def _definition_target(target, node):
     return manager, group_key, target_name
 
 
-def alias_global(name, target, *, linkage=None, visibility=None):
+def alias_global(name, target, *, linkage=None, visibility=None, used=False):
     """Register an exact linker name for a compiled function or class static."""
     from ..ir_helpers import validate_func_linkage, validate_symbol_visibility
     node = SourceLocation.from_frame(sys._getframe(1))
@@ -54,4 +54,6 @@ def alias_global(name, target, *, linkage=None, visibility=None):
     if name == target_name:
         logger.error(f'Global alias {name!r} duplicates its target name',
                      node=node, exc_type=ValueError)
-    manager.register_global_alias(group_key, name, target_name, linkage, visibility, node)
+    manager.register_global_alias(
+        group_key, name, target_name, linkage, visibility, node, used=used,
+    )

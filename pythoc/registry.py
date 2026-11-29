@@ -133,6 +133,7 @@ class FunctionInfo:
     # 'internal', 'weak_odr', 'linkonce_odr' (see validate_func_linkage).
     linkage: Optional[str] = None
     visibility: Optional[str] = None
+    native_abi: Optional[Any] = None
     binding_state: Optional[Any] = None
     # Parametric polymorphism metadata (populated when parameters are annotated with ``param``).
     parametric_indices: Optional[List[int]] = None
@@ -184,6 +185,7 @@ class FunctionInfo:
             (name, self.param_type_hints[name]) for name in self.param_names
         ) + ((None, self.return_type_hint),)
         result = func_type_cls.handle_type_subscript(items, node=None)
+        result._native_abi = self.native_abi
         # Propagate collector flags so call sites can detect them
         if self.has_varargs:
             result.has_varargs = True

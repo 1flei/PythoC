@@ -44,7 +44,10 @@ class X86_64ABI(ABIInfo):
         use_byval_for_indirect_args: bool = True,
         pow2_register_sizes: bool = False,
         int64_vectors_in_sse: bool = True,
+        *,
+        triple=None,
     ):
+        super().__init__(triple=triple)
         self.max_register_size = max_register_size
         self._use_byval_for_indirect_args = use_byval_for_indirect_args
         self._pow2_register_sizes = pow2_register_sizes

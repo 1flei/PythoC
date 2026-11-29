@@ -94,6 +94,8 @@ def _shape(pc_type):
         names = pc_type._get_parameter_names()
         components = (*params, pc_type.return_type)
         head = ('function', names, flags, pc_type.calling_convention)
+        if pc_type._native_abi is not None:
+            head += (pc_type._native_abi.identity,)
         return head, tuple((t, False) for t in components)
     if getattr(pc_type, '_is_pointer', False):
         pointee = getattr(pc_type, 'pointee_type', None)

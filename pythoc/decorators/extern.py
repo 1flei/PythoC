@@ -69,7 +69,7 @@ def _load_lib_handle(lib):
 
 
 class ExternFunctionWrapper:
-    def __init__(self, func, lib, calling_convention, **kwargs):
+    def __init__(self, func, lib, calling_convention, native_abi, **kwargs):
         self.func = func
         self.func_name = func.__name__
         # The C symbol name used for linking and ctypes lookup.  Defaults to
@@ -79,6 +79,7 @@ class ExternFunctionWrapper:
         self.c_name = kwargs.pop('name', func.__name__)
         self.lib = lib
         self.calling_convention = calling_convention
+        self.native_abi = native_abi
         self.config = kwargs
         from ..ir_helpers import validate_symbol_visibility
         self.visibility = validate_symbol_visibility(kwargs.get('visibility'))
@@ -285,6 +286,9 @@ class ExternFunctionWrapper:
         from ..callable_lowering import extern_callable_type
 
         callable_type, params, varargs = extern_callable_type(self)
+        if callable_type._native_abi is not None:
+            logger.error('An explicit native signature requires a compiled caller',
+                         node=logger.current_location(), exc_type=TypeError)
         param_ctypes = [(name, self._ctypes_type(pc_type)) for name, pc_type in params]
         if any(ctype is None for _, ctype in param_ctypes):
             raise TypeError('Python extern calls do not accept zero-sized parameters')
@@ -462,14 +466,27 @@ def extern_global(pc_type, name=None, lib=None, *, weak=False, visibility=None):
     return ExternGlobal(pc_type, name=name, lib=lib, weak=weak, visibility=visibility)
 
 
-def extern(func=None, *, lib=None, calling_convention="cdecl", **kwargs):
-    if calling_convention not in ('cdecl', 'stdcall'):
-        node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
+def extern(func=None, *, lib=None, calling_convention="cdecl", native_abi=None, **kwargs):
+    valid_convention = calling_convention in ('cdecl', 'stdcall')
+    option_node = None
+    if native_abi is not None or not valid_convention:
+        option_node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
+    if not valid_convention:
         logger.error(f'Unsupported calling convention: {calling_convention}. '
-                     'Use cdecl or stdcall.', node=node, exc_type=TypeError)
+                     'Use cdecl or stdcall.', node=option_node, exc_type=TypeError)
+    if native_abi is not None:
+        from ..artifact.native_abi import _validate_native_abi
+
+        _validate_native_abi(native_abi, option_node)
+        if calling_convention != 'cdecl':
+            logger.error('Specify the calling convention in native_abi',
+                         node=option_node, exc_type=TypeError)
 
     def decorator(f):
         if inspect.isclass(f):
+            if native_abi is not None:
+                logger.error('native_abi applies only to functions',
+                             node=option_node, exc_type=TypeError)
             return _extern_class(f)
         # Annotation resolution is deferred to first use of the wrapper's
         # return_type/param_types (see ExternFunctionWrapper): decoration
@@ -482,6 +499,7 @@ def extern(func=None, *, lib=None, calling_convention="cdecl", **kwargs):
             func=f,
             lib=lib if lib is not None else 'c',
             calling_convention=calling_convention,
+            native_abi=native_abi,
             **kwargs
         )
         wrapper._is_extern = True

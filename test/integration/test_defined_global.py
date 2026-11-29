@@ -16,10 +16,11 @@ from llvmlite import binding, ir
 
 import pythoc
 from pythoc import (
-    alias_global, array, compile, extern_global, i8, i32, pc_literal, ptr, static, struct,
+    alias_global, array, compile, extern_global, func, i8, i32, pc_literal, ptr, static, struct,
     thread_local, u8, u32, u64, union, void,
 )
 from pythoc.artifact import LinkPlan
+from pythoc.artifact.native_directives import indirect_function
 from pythoc.decorators.class_statics import _StaticMember
 from pythoc.logger import logger
 
@@ -325,6 +326,28 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
             alias_global('pc_duplicate_data', Second.pc_duplicate_data)
             pythoc.flush_all_pending_outputs()
         self.assertRegex(output.getvalue(), r'\[test_defined_global.py:\d+\] Duplicate definition')
+
+    def test_indirect_function_conflicts_with_an_ordinary_alias(self):
+        for indirect_first in (False, True):
+            with (self.subTest(indirect_first=indirect_first), pythoc.CompileSession(),
+                  patch.object(logger, 'raise_on_error', True)):
+                @compile
+                def implementation() -> i32:
+                    return 42
+
+                @compile
+                def resolver() -> func[i32]:
+                    return implementation
+
+                name = 'pc_indirect_alias_collision'
+                if indirect_first:
+                    indirect_function(name, resolver)
+                    with self.assertRaisesRegex(ValueError, 'Duplicate definition'):
+                        alias_global(name, implementation)
+                else:
+                    alias_global(name, implementation)
+                    with self.assertRaisesRegex(ValueError, 'Duplicate definition'):
+                        indirect_function(name, resolver)
 
     def test_packed_union_initializer_diagnoses_unaligned_relocation(self):
         @struct(alignment=8)

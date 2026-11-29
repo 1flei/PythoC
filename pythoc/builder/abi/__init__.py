@@ -58,15 +58,17 @@ def get_target_abi(triple: str = None, *, require_known=False) -> ABIInfo:
             int64_vectors_in_sse=not any(
                 platform in triple_lower for platform in ('apple', 'freebsd', 'scei')
             ),
+            triple=triple,
         )
     elif arch in ('aarch64', 'arm64'):
         from .aarch64 import AArch64ABI
         return AArch64ABI(
             use_adjusted_argument_alignment=is_windows or 'apple' in triple_lower,
+            triple=triple,
         )
     if _uses_aapcs32(triple):
         from .aarch32 import AArch32ABI
-        return AArch32ABI(vfp_arguments=triple_lower.endswith('eabihf'))
+        return AArch32ABI(vfp_arguments=triple_lower.endswith('eabihf'), triple=triple)
     if require_known:
         from ...logger import logger
         logger.error(f'No native calling convention for target {triple!r}', exc_type=ValueError)

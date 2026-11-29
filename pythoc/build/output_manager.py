@@ -238,16 +238,17 @@ class OutputManager:
                 if wrapper not in group['wrappers']:
                     group['wrappers'].append(wrapper)
 
-    def register_global_alias(self, group_key, name, target, linkage, visibility, node):
+    def register_global_alias(self, group_key, name, target, linkage, visibility, node,
+                              *, indirect=False, used=False):
         from hashlib import sha256
         from ..logger import logger
 
         with self._state_lock:
             group = self._all_groups[group_key]
             aliases = group.setdefault('global_aliases', {})
-            properties = (target, linkage, visibility)
+            properties = (target, linkage, visibility, indirect, used)
             if name in aliases:
-                if aliases[name][:3] == properties:
+                if aliases[name][:-1] == properties:
                     return
                 logger.error(f'Duplicate definition of global alias {name!r}',
                              node=node, exc_type=ValueError)
@@ -643,6 +644,7 @@ class OutputManager:
                 compiler.module, func_name, param_types,
                 return_type if return_type is not None else void,
                 var_arg=func_info.has_llvm_varargs,
+                native_abi=func_info.native_abi,
             )
     
     def get_ir_text(self, group_key):
@@ -695,8 +697,10 @@ class OutputManager:
                 f"cached compilation callbacks"
             )
 
-        from ..compiler import LLVMCompiler
-        scratch = LLVMCompiler(user_globals=getattr(compiler, 'user_globals', None))
+        with compiler.native_scope():
+            return self._replay_group_ir(compiler.scratch(), group_key, group, cached)
+
+    def _replay_group_ir(self, scratch, group_key, group, cached):
         self._lower_static_definitions(scratch, group_key, group)
 
         # Phase 1: forward declare all functions on the scratch
@@ -824,6 +828,12 @@ class OutputManager:
             dep_tracker.record_type_layout_deps_from_globals(group_key, globals_dict)
 
     def _compile_pending_for_group(self, group_key, group) -> _CompileResult:
+        if not group:
+            return _CompileResult()
+        with group['compiler'].native_scope():
+            return self._lower_group(group_key, group)
+
+    def _lower_group(self, group_key, group) -> _CompileResult:
         """
         Compile all pending functions for a group using two-pass iterations.
 
@@ -834,9 +844,6 @@ class OutputManager:
         the next slice of this same group; the drain loop re-checks
         ``_pending_compilations`` on every iteration and picks those up.
         """
-        if not group:
-            return _CompileResult()
-
         compiler = group['compiler']
         from ..logger import logger
         logger.debug(
@@ -878,7 +885,6 @@ class OutputManager:
         self._lower_native_directives(compiler, group)
         result.compiled_count += len(group.get('module_assembly', ()))
         aliases = self._lower_global_aliases(compiler, group)
-        result.compiled_symbols.update(group.get('indirect_functions', ()))
         result.compiled_symbols.update(aliases)
         result.compiled_symbols.update(getattr(compiler.module, '_pc_storage_readers', ()))
         result.compiled_count += len(aliases)
@@ -906,11 +912,6 @@ class OutputManager:
     @staticmethod
     def _lower_native_directives(compiler, group):
         from ..artifact.native_directives import apply_definition_properties
-
-        from ..ir_helpers import define_native_alias
-
-        for name, ((symbol, linkage, visibility), node) in group.get('indirect_functions', {}).items():
-            define_native_alias(compiler.module, name, symbol, linkage, visibility, node, indirect=True)
         for name, (properties, node) in group.get('definition_properties', {}).items():
             apply_definition_properties(compiler.module, name, properties, node)
         compiler.module._pc_module_asm = tuple(
@@ -921,8 +922,9 @@ class OutputManager:
         from ..ir_helpers import define_native_alias
 
         aliases = group.get('global_aliases', {})
-        for name, (target, linkage, visibility, node) in aliases.items():
-            define_native_alias(compiler.module, name, target, linkage, visibility, node)
+        for name, (target, linkage, visibility, indirect, used, node) in aliases.items():
+            define_native_alias(compiler.module, name, target, linkage, visibility, node,
+                                indirect=indirect, used=used)
         return aliases
     
     def _group_object_cache_hit(self, group_key, group) -> bool:
@@ -935,8 +937,15 @@ class OutputManager:
             bool(source_file)
             and BuildCache.check_obj_uptodate(obj_file, source_file)
             and self._cached_source_embed_deps_uptodate(group)
-            and self._cached_object_covers_pending_symbols(group_key, group)
+            and self._group_settings_cover_symbols(group_key, group)
         )
+
+    def _group_settings_cover_symbols(self, group_key, group):
+        compiler = group.get('compiler')
+        if compiler is None:
+            return self._cached_object_covers_pending_symbols(group_key, group)
+        with compiler.native_scope():
+            return self._cached_object_covers_pending_symbols(group_key, group)
 
     def group_object_cache_hit(self, group_key, expected_symbols=()) -> bool:
         """Check a known compilation-group identity before registering work."""
@@ -961,7 +970,7 @@ class OutputManager:
             or not obj_file
             or not BuildCache.check_obj_uptodate(obj_file, source_file)
             or not self._cached_source_embed_deps_uptodate(group)
-            or not self._cached_dependency_outputs_exist(group)
+            or not self._group_settings_cover_symbols(group_key, group)
         ):
             return False
 
@@ -1043,6 +1052,10 @@ class OutputManager:
 
     def _publish_group_object(self, group_key, group, compile_result: _CompileResult):
         """Publish the compiled LLVM module as IR, object, and deps files."""
+        with group['compiler'].native_scope():
+            self._write_group_object(group_key, group, compile_result)
+
+    def _write_group_object(self, group_key, group, compile_result):
         compiler = group['compiler']
         obj_file = group['obj_file']
 
@@ -1652,7 +1665,6 @@ class OutputManager:
 
             # Persist object-emission settings that affect cache safety.
             from ..config import config
-            from ..compiler import object_codegen_settings, target_machine_identity
             from ..optimization import optimization_identity
             group_deps.optimization_identity = optimization_identity(
                 int(config.opt_level))
@@ -1660,10 +1672,10 @@ class OutputManager:
             (
                 group_deps.target_cpu,
                 group_deps.target_features,
-            ) = target_machine_identity()
+            ) = compiler.machine_identity
 
             (group_deps.target_triple, group_deps.object_module_flags,
-             group_deps.object_emitter, group_deps.object_settings) = object_codegen_settings()
+             group_deps.object_emitter, group_deps.object_settings) = compiler.object_settings
 
             # Save to file
             dep_tracker.save_deps(group_key, obj_file)

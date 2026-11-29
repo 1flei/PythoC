@@ -269,11 +269,6 @@ _register(
     'Sampled during lowering and included in object cache identity.',
 )
 _register(
-    '_elf_data_sections', 'PC_ELF_DATA_SECTIONS', False, _to_bool,
-    'Place native data definitions in individual ELF sections.',
-    'Sampled when rendering each LLVM object module.',
-)
-_register(
     '_frame_pointer', 'PC_FRAME_POINTER', None, _to_str,
     'Native code generation frame policy: none, non-leaf, or all.',
     'Sampled when a function definition is compiled.',

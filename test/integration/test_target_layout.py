@@ -1,10 +1,12 @@
 """End-to-end target layout regressions."""
 
-import unittest
+import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
+import unittest
 
 from pythoc import (
     array, compile, f64, i8, i24, i32, i64, i128, offsetof, ptr, simd,
@@ -126,6 +128,48 @@ class TestTargetLayoutIntegration(unittest.TestCase):
             vector_record.field_offsets[2],
         )
         self.assertEqual(actual, expected)
+
+
+class TestDeferredTarget(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith('linux') and sys.maxsize > 2**32,
+                         'requires a 64-bit host and ELF inspection')
+    def test_object_body_and_cache_keep_the_registration_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            source = directory / 'deferred.py'
+            source.write_text('''\
+import sys
+from pythoc import CompileSession, compile, i32, i64, ptr, sizeof
+from pythoc.artifact import LinkPlan
+from pythoc.config import config
+
+with CompileSession(), config.override(save_ir=True):
+    with config.override(_target_triple=sys.argv[1]):
+        @compile
+        def pointer_size() -> i32:
+            return sizeof(ptr[i64])
+
+    LinkPlan.from_compiled_symbols([pointer_size])
+''')
+            repository = str(Path(__file__).resolve().parents[2])
+            environment = dict(os.environ, PYTHONPATH=repository)
+            arm = 'thumbv7em-none-unknown-eabihf'
+            ir_path = directory / 'build' / 'deferred.ll'
+            obj_path = ir_path.with_suffix('.o')
+            deps_path = ir_path.with_suffix('.deps')
+            subprocess.run([sys.executable, source, arm], cwd=directory,
+                           env=environment, check=True)
+            self.assertIn('ret i32 4', ir_path.read_text())
+            self.assertIn(arm, deps_path.read_text())
+            elf_header = obj_path.read_bytes()[:20]
+            self.assertEqual(elf_header[:5], b'\x7fELF\x01')
+            self.assertEqual(int.from_bytes(elf_header[18:20], 'little'), 40)
+
+            subprocess.run([sys.executable, source, ''], cwd=directory,
+                           env=environment, check=True)
+            self.assertIn('ret i32 8', ir_path.read_text())
+            self.assertNotIn(arm, deps_path.read_text())
+            self.assertEqual(obj_path.read_bytes()[:5], b'\x7fELF\x02')
 
 
 if __name__ == "__main__":

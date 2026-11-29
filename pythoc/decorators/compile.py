@@ -286,6 +286,7 @@ def _compile_parametric_specialization(
         attrs=factory_wrapper._original_fn_attrs,
         linkage=getattr(factory_wrapper, '_original_linkage', None),
         visibility=factory_wrapper._original_visibility,
+        _native_abi=factory_wrapper._original_native_abi,
         source_file=factory_wrapper._source_file,
         source_code=source_code,
         start_line=factory_wrapper._start_line,
@@ -317,6 +318,7 @@ def _create_parametric_factory_wrapper(
     effect_suffix,
     linkage=None,
     visibility=None,
+    native_abi=None,
 ):
     """Create a factory wrapper for a function with parametric parameters.
 
@@ -369,6 +371,7 @@ def _create_parametric_factory_wrapper(
     wrapper._original_fn_attrs = set(fn_attrs) if fn_attrs else set()
     wrapper._original_linkage = linkage
     wrapper._original_visibility = visibility
+    wrapper._original_native_abi = native_abi
     wrapper._original_compile_suffix = compile_suffix
     wrapper._original_effect_suffix = effect_suffix
     wrapper._source_file = source_file
@@ -785,7 +788,7 @@ def get_compiler(source_file, user_globals, has_suffix=False):
 
 def compile(func_or_class=None, suffix=None, attrs=None,
             linkage=None, _effect_suffix=None, _effect_scope=_SCOPE_NOT_PROVIDED,
-            *, visibility=None):
+            *, visibility=None, native_abi=None):
     """
     Compile a Python function or class to native code.
     
@@ -806,6 +809,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                define the same symbol; default for class statics).
         visibility: Export visibility of a function definition on supporting
                targets. Accepts 'default', 'hidden', or 'protected'.
+        native_abi: Use an explicit NativeABI with the annotated carrier types.
         _effect_suffix: Internal parameter for effect override (from with effect(suffix=X)).
                 This IS contagious - propagates to transitive calls that use effects.
         _effect_scope: Internal parameter for transitive effect compilation.
@@ -834,6 +838,10 @@ def compile(func_or_class=None, suffix=None, attrs=None,
     compile_suffix = normalize_suffix(suffix)
     fn_attrs = set(attrs) if attrs else set()
     option_node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
+    if native_abi is not None:
+        from ..artifact.native_abi import _validate_native_abi
+
+        _validate_native_abi(native_abi, option_node)
 
     from ..ir_helpers import validate_func_linkage, validate_symbol_visibility
     func_name = getattr(func_or_class, '__name__', None)
@@ -861,6 +869,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                                 fn_attrs=fn_attrs,
                                 linkage=linkage,
                                 visibility=visibility,
+                                native_abi=native_abi,
                                 static_linkage=static_linkage)
         return decorator
 
@@ -872,6 +881,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                         fn_attrs=fn_attrs,
                         linkage=linkage,
                         visibility=visibility,
+                        native_abi=native_abi,
                         static_linkage=static_linkage)
 
 
@@ -884,6 +894,7 @@ def _compile_impl(func_or_class, option_node,
                   fn_attrs=None,
                   linkage=None,
                   visibility=None,
+                  native_abi=None,
                   static_linkage='weak_odr'):
     """Internal implementation of compile decorator.
     
@@ -907,6 +918,9 @@ def _compile_impl(func_or_class, option_node,
                  every static member.
     """
     if inspect.isclass(func_or_class):
+        if native_abi is not None:
+            logger.error('native_abi applies only to functions',
+                         node=option_node, exc_type=TypeError)
         if visibility is not None:
             logger.error('function visibility applies only to functions',
                          node=option_node, exc_type=TypeError)
@@ -959,6 +973,9 @@ def _compile_impl(func_or_class, option_node,
     yield_analyzer = analyze_yield_function(func_ast)
     if yield_analyzer and visibility is not None:
         logger.error('Native visibility requires a standalone function',
+                     node=option_node, exc_type=TypeError)
+    if yield_analyzer and native_abi is not None:
+        logger.error('native_abi requires a standalone function',
                      node=option_node, exc_type=TypeError)
 
     registry = _get_registry()
@@ -1058,6 +1075,7 @@ def _compile_impl(func_or_class, option_node,
                 effect_suffix=effect_suffix,
                 linkage=linkage,
                 visibility=visibility,
+                native_abi=native_abi,
             )
 
     if yield_analyzer:
@@ -1233,6 +1251,7 @@ def _compile_impl(func_or_class, option_node,
         fn_attrs=fn_attrs or set(),
         linkage=linkage,
         visibility=visibility,
+        native_abi=native_abi,
         has_llvm_varargs=resolved_varargs.has_llvm_varargs,
         has_varargs=resolved_varargs.is_typed,
         has_kwargs=resolved_kwargs.is_typed,
@@ -1310,7 +1329,8 @@ def _compile_impl(func_or_class, option_node,
             func, option_node, compile_suffix=st.compile_suffix, effect_suffix=effect_key,
             captured_symbols=st.captured_symbols, effect_scope=scope,
             effect_override_names=override_names, fn_attrs=func_info.fn_attrs,
-            linkage=func_info.linkage, visibility=func_info.visibility)
+            linkage=func_info.linkage, visibility=func_info.visibility,
+            native_abi=func_info.native_abi)
 
     binding_state.specialize = specialize
     

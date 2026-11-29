@@ -219,12 +219,16 @@ class _NativeAlias:
                 f'{self.target.type} {self.target.get_reference()}')
 
 
-def define_native_alias(module, name, target_name, linkage, visibility, node, *, indirect=False):
+def define_native_alias(module, name, target_name, linkage, visibility, node,
+                        *, indirect=False, used=False):
     target = module.globals.get(target_name)
     declaration = module.globals.get(name)
     if isinstance(target, ir.Function) and not target.is_declaration:
         value_type = target.function_type
         if indirect:
+            if value_type.args or value_type.var_arg:
+                logger.error('An indirect function resolver must take no arguments',
+                             node=node, exc_type=TypeError)
             value_type = getattr(value_type.return_type, 'pointee', None)
             if not isinstance(value_type, ir.FunctionType):
                 logger.error('An indirect function requires a resolver returning a typed function pointer',
@@ -233,6 +237,8 @@ def define_native_alias(module, name, target_name, linkage, visibility, node, *,
         compatible = (isinstance(declaration, ir.Function)
                       and declaration.is_declaration
                       and declaration.function_type == value_type
+                      and (indirect or getattr(declaration, '_pc_native_abi', None)
+                           == getattr(target, '_pc_native_abi', None))
                       and (declaration.calling_convention or 'ccc')
                       == (target.calling_convention or 'ccc'))
     elif not indirect and isinstance(target, ir.GlobalVariable) and target.initializer is not None:
@@ -261,6 +267,14 @@ def define_native_alias(module, name, target_name, linkage, visibility, node, *,
     prefix = llvm_symbol_prefix(linkage, visibility)
     kind = 'ifunc' if indirect else 'alias'
     module._pc_native_aliases[name] = _NativeAlias(name, target, prefix, storage, value_type, kind)
+    if used:
+        from llvmlite.ir.values import _escape_string
+
+        pointer_type = ir.IntType(8).as_pointer()
+        address = ir.FormattedConstant(
+            pointer_type, f'bitcast ({value_type.as_pointer()} @"{_escape_string(name)}" to {pointer_type})',
+        )
+        _retain_native_address(module, address, 'llvm.used')
 
 
 def render_native_module(module):
@@ -273,14 +287,40 @@ def render_native_module(module):
     return str(rendered)
 
 
+def set_native_definition_properties(value, alignment, section, used, target_features=''):
+    from llvmlite.ir.values import _escape_string
+
+    if isinstance(value, ir.Function):
+        if alignment is not None or target_features:
+            from .llvm_extensions import _NativeFunctionAttributes
+            from .target_layout import target_machine_identity
+
+            attributes = {}
+            if target_features:
+                attributes['target-features'] = ','.join(
+                    filter(None, (target_machine_identity()[1], target_features)),
+                )
+            value.attributes = _NativeFunctionAttributes(
+                value.attributes, attributes, alignment=alignment,
+            )
+    elif alignment is not None:
+        value.align = alignment
+    if section is not None:
+        value.section = _escape_string(section)
+    if used:
+        retain_native_definition(value)
+
+
 def retain_native_definition(value):
-    module = value.parent
     byte_pointer = ir.IntType(8).as_pointer()
-    name = 'llvm.compiler.used'
+    _retain_native_address(value.parent, value.bitcast(byte_pointer), 'llvm.compiler.used')
+
+
+def _retain_native_address(module, address, name):
     retained = module.globals.get(name)
     addresses = list(retained.initializer.constant) if retained is not None else []
-    addresses.append(value.bitcast(byte_pointer))
-    array_type = ir.ArrayType(byte_pointer, len(addresses))
+    addresses.append(address)
+    array_type = ir.ArrayType(address.type, len(addresses))
     if retained is None:
         retained = ir.GlobalVariable(module, array_type, name)
         retained.linkage = 'appending'

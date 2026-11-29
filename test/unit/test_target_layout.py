@@ -25,6 +25,7 @@ from pythoc import (
     union,
 )
 from pythoc.config import config
+from pythoc.builder.abi import get_target_abi
 from pythoc.session import CompileSession
 from pythoc.target_layout import (
     TargetLayout, TypeLayout, get_target_layout, get_target_machine,
@@ -46,6 +47,19 @@ class _CStandardUnion(ctypes.Union):
 
 
 class TestTargetLayout(unittest.TestCase):
+    def test_explicit_arm_abi_uses_arm_pointer_layout_inside_host_scope(self):
+        record = struct[ptr[i8]]
+        pointer = ir.IntType(8).as_pointer()
+        with config.override(_target_triple='x86_64-unknown-linux-gnu'):
+            abi = get_target_abi('thumbv7em-none-eabihf')
+            self.assertEqual(abi.get_type_size(pointer), 4)
+            self.assertEqual(abi.get_type_alignment(pointer), 4)
+            for var_arg in (False, True):
+                with self.subTest(var_arg=var_arg):
+                    signature = abi.classify_signature([], record, ir.Context(), var_arg=var_arg)
+                    self.assertEqual(signature.result.abi_type, ir.IntType(32))
+            self.assertEqual(record.get_layout().allocation_size, 8)
+
     def test_unusual_integer_distinguishes_storage_and_allocation(self):
         layout = i24.get_layout()
 

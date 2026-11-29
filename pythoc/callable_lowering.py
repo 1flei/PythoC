@@ -176,10 +176,12 @@ def _record_dependency(func_info, binding_state, caller_group_key):
 
 def _declare_or_get(func_info, actual_func_name, module, node=None):
     """Get existing or declare new ir.Function in the module."""
-    try:
-        return module.get_global(actual_func_name)
-    except KeyError:
-        pass
+    existing = module.globals.get(actual_func_name)
+    if existing is not None:
+        if getattr(existing, '_pc_native_abi', None) != func_info.native_abi:
+            logger.error(f"Conflicting native signature for '{actual_func_name}'",
+                         node=node, exc_type=TypeError)
+        return existing
 
     # Rebind quoted (string) pointees against the callee's own visible
     # namespaces and the session registry, so the declaration here matches
@@ -209,6 +211,7 @@ def _declare_or_get(func_info, actual_func_name, module, node=None):
     func_wrapper = LLVMBuilder().declare_function(
         module, actual_func_name, param_types, return_type,
         var_arg=bool(func_info.has_llvm_varargs),
+        native_abi=func_info.native_abi,
     )
     ir_func = func_wrapper.ir_function
     if func_info.visibility is not None:
@@ -216,9 +219,9 @@ def _declare_or_get(func_info, actual_func_name, module, node=None):
         ir_func.linkage = llvm_symbol_prefix(None, func_info.visibility)
 
     # Apply function-level attributes for cross-module optimization
-    if func_info.fn_attrs:
-        for attr in func_info.fn_attrs:
-            ir_func.attributes.add(attr)
+    from .llvm_extensions import _add_function_attributes
+    attrs = func_info.fn_attrs - {'ssp', 'sspreq', 'sspstrong'}
+    _add_function_attributes(ir_func, attrs)
 
     return ir_func
 
@@ -257,6 +260,7 @@ def extern_callable_type(extern_wrapper, node=None):
     ret_type = extern_wrapper.return_type if extern_wrapper.return_type is not None else void
     callable_items = tuple(fixed_params) + ((None, ret_type),)
     callable_pc_type = func_type_cls.handle_type_subscript(callable_items, node=node)
+    callable_pc_type._native_abi = extern_wrapper.native_abi
     callable_pc_type.calling_convention = extern_wrapper.calling_convention
     if varargs_name is not None and callable_pc_type.calling_convention != 'cdecl':
         logger.error('Variadic extern functions require the cdecl calling convention',
@@ -299,6 +303,9 @@ def lower_extern_wrapper(
         'x86_stdcallcc'
         if callable_pc_type.calling_convention == 'stdcall' else 'ccc'
     )
+    native_abi = callable_pc_type._native_abi
+    if native_abi is not None:
+        convention = native_abi.convention
     existing = module.globals.get(c_name)
     if existing is not None:
         if not isinstance(existing, ir.Function):
@@ -313,6 +320,7 @@ def lower_extern_wrapper(
     func_wrapper = LLVMBuilder().declare_function(
         module, c_name, callable_pc_type.param_types, callable_pc_type.return_type,
         var_arg=varargs_name is not None, existing_func=existing, is_extern=True,
+        native_abi=native_abi,
     )
     ir_func = func_wrapper.ir_function
     ir_func.calling_convention = convention

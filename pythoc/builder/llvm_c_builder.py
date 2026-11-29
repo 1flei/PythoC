@@ -17,6 +17,14 @@ from .llvm_simple_builder import LLVMBuilder
 from ..logger import logger
 
 
+def native_function_type(parameters, result, context, variadic):
+    return ir.FunctionType(
+        result.get_llvm_type(context),
+        [parameter.get_llvm_type(context) for parameter in parameters],
+        var_arg=variadic,
+    )
+
+
 class FunctionWrapper:
     """Wrapper around ir.Function that hides ABI details (like sret offset).
     
@@ -181,7 +189,8 @@ class LLVMCBuilder(LLVMBuilder):
                         param_types, return_type,
                         var_arg: bool = False,
                         existing_func: Optional[ir.Function] = None,
-                        apply_c_abi: bool = True, *, is_extern: bool = False) -> FunctionWrapper:
+                        apply_c_abi: bool = True, *, is_extern: bool = False,
+                        native_abi=None) -> FunctionWrapper:
         """Declare a function with ABI handling for struct returns and arguments.
         
         This method handles ABI coercion transparently:
@@ -207,7 +216,10 @@ class LLVMCBuilder(LLVMBuilder):
         sret_info = None
         param_coercion_info = {}
         byval_indices = []
-        if apply_c_abi:
+        if native_abi is not None:
+            apply_c_abi = False
+            func_type = native_function_type(param_types, return_type, module.context, var_arg)
+        elif apply_c_abi:
             from .abi import get_target_abi
 
             abi = get_target_abi(module.triple)
@@ -245,12 +257,28 @@ class LLVMCBuilder(LLVMBuilder):
                     f"{existing_func.function_type} != {func_type}",
                     node=logger.current_location(), exc_type=TypeError,
                 )
+            if getattr(existing_func, '_pc_native_abi', None) != native_abi:
+                logger.error(f"Conflicting native signature for '{name}'",
+                             node=logger.current_location(), exc_type=TypeError)
             logger.debug(f"declare_function: using existing_func {name}, existing type={existing_func.type}, new type={func_type}")
             ir_function = existing_func
         else:
             logger.debug(f"declare_function: creating new function {name}, type={func_type}")
             ir_function = ir.Function(module, func_type, name)
 
+        if native_abi is not None:
+            ir_function._pc_native_abi = native_abi
+            ir_function.calling_convention = native_abi.convention
+            for index, attributes, alignment in native_abi.parameters:
+                if index >= len(ir_function.args):
+                    logger.error('Native parameter attribute index out of range',
+                                 node=logger.current_location(), exc_type=ValueError)
+                arg = ir_function.args[index]
+                for attribute in attributes:
+                    arg.add_attribute(attribute)
+                arg.attributes.align = alignment
+            for attribute in native_abi.result:
+                ir_function.return_value.add_attribute(attribute)
         if not is_extern:
             ir_function.attributes.add('nobuiltin')
         if sret_info:
@@ -318,6 +346,8 @@ class LLVMCBuilder(LLVMBuilder):
                 return False
             if inst.op == 'load':
                 return True
+            if inst.kwargs.get('native_abi') is not None:
+                return False
             hint = inst.kwargs.get('return_type_hint')
             return hint is not None and abi.classify_return_type(hint, module.context).is_indirect
 
@@ -371,7 +401,7 @@ class LLVMCBuilder(LLVMBuilder):
     
     def call(self, fn: Any, args: List[Any], name: str = "",
              return_type_hint: Any = None, arg_type_hints: List[Any] = None,
-             cconv: Optional[str] = None, *, _result_in_memory=False) -> Any:
+             cconv: Optional[str] = None, *, _result_in_memory=False, native_abi=None) -> Any:
         """Call a function with automatic ABI coercion for struct returns and arguments.
         
         Handles:
@@ -390,6 +420,15 @@ class LLVMCBuilder(LLVMBuilder):
         Returns:
             The call result, unpacked if struct coercion was applied
         """
+        if native_abi is not None:
+            result = self._call(
+                fn, args, name=name, cconv=native_abi.convention,
+                arg_attrs={index: attributes for index, attributes, _ in native_abi.parameters},
+                return_attributes=ir.ArgumentAttributes(native_abi.result),
+            )
+            for index, _, alignment in native_abi.parameters:
+                result.arg_attributes[index].align = alignment
+            return result
         if not arg_type_hints and return_type_hint is None:
             return self._call(fn, args, name=name, cconv=cconv)
 
