@@ -39,6 +39,7 @@ memory.  It is not a prefetch hint.
 import ast
 
 from .base import BuiltinFunction
+from ..llvm_extensions import CALLBR_OUTPUTS_ON_TAKEN_EDGES
 from ..valueref import ensure_ir, wrap_python_constant, wrap_value
 from ..logger import logger
 
@@ -220,7 +221,11 @@ class llvm_asm(BuiltinFunction):
 
 
 class _llvm_asm_branches(llvm_asm):
-    """Return a successor index and, when present, the normal register outputs."""
+    """Return a successor index and any register outputs.
+
+    LLVM 15 exposes the outputs on the fallthrough edge. Taken edges carry
+    a zero placeholder on that backend.
+    """
 
     _pc_call_keywords = (*llvm_asm._pc_call_keywords, 'branches')
 
@@ -249,6 +254,15 @@ def _emit_branching_asm(visitor, assembly, constraints, operands, branches, node
     return_type = options['return_type']
     if return_type is void:
         return wrap_value(index, kind='value', type_hint=i32)
+
+    if not CALLBR_OUTPUTS_ON_TAKEN_EDGES:
+        output_type = return_type.get_llvm_type(visitor.module.context)
+        output = builder.phi(output_type, name='asm.output')
+        output.add_incoming(result, destinations[0])
+        empty = visitor.type_converter.create_zero_constant(output_type)
+        for destination in destinations[1:]:
+            output.add_incoming(empty, destination)
+        result = output
 
     result_type = struct[i32, return_type]
     carrier = builder.aggregate_value(

@@ -28,7 +28,7 @@ from .c_runtime import load_c_runtime
 # longer statically linked into every JIT group .so on POSIX; they are
 # provided by the process-global extern-objects bundle instead (see
 # ensure_link_objects_loaded).
-LINK_SCHEMA_VERSION = '2'
+LINK_SCHEMA_VERSION = '3'
 
 
 def _link_schema_stamp_path(output_file: str) -> str:
@@ -115,7 +115,7 @@ def _zig_tool_cmd(subcommand: str) -> Optional[List[str]]:
     return None
 
 
-def _read_coff_exports(obj_path: str) -> Set[str]:
+def _read_coff_exports(obj_path: str) -> Dict[str, bool]:
     """Read exported (global defined) symbols from a COFF ``.o`` file.
 
     This is a pure-Python replacement for ``llvm-nm -g --defined-only``,
@@ -123,17 +123,16 @@ def _read_coff_exports(obj_path: str) -> Set[str]:
     The COFF object format is straightforward: a fixed header followed by
     section headers and a symbol table with an appended string table.
 
-    Returns a set of exported symbol names (equivalent to symbols with
-    types T, D, B, R, S, V, W in ``llvm-nm`` output).
+    Map each exported symbol to whether it names data.
     """
     try:
         with open(obj_path, 'rb') as f:
             data = f.read()
     except (OSError, IOError):
-        return set()
+        return {}
 
     if len(data) < 20:
-        return set()
+        return {}
 
     # COFF header: Machine(2) NumSections(2) TimeDateStamp(4)
     #              PointerToSymbolTable(4) NumberOfSymbols(4) ...
@@ -141,13 +140,21 @@ def _read_coff_exports(obj_path: str) -> Set[str]:
     num_symbols = struct.unpack_from('<I', data, 12)[0]
 
     if sym_table_offset == 0 or num_symbols == 0:
-        return set()
+        return {}
 
     # String table starts immediately after the symbol table.
     # Each symbol entry is 18 bytes.
     string_table_offset = sym_table_offset + num_symbols * 18
 
-    exports: Set[str] = set()
+    num_sections = struct.unpack_from('<H', data, 2)[0]
+    section_headers = 20 + struct.unpack_from('<H', data, 16)[0]
+    if section_headers + num_sections * 40 > sym_table_offset:
+        return {}
+    is_data = {}
+    for index in range(num_sections):
+        flags = struct.unpack_from('<I', data, section_headers + index * 40 + 36)[0]
+        is_data[index + 1] = not (flags & 0x20)  # IMAGE_SCN_CNT_CODE
+    exports: Dict[str, bool] = {}
     i = 0
     while i < num_symbols:
         entry_offset = sym_table_offset + i * 18
@@ -175,16 +182,13 @@ def _read_coff_exports(obj_path: str) -> Set[str]:
         storage_class = data[entry_offset + 16]
         num_aux = data[entry_offset + 17]
 
-        # IMAGE_SYM_CLASS_EXTERNAL = 2: defined if section > 0.
-        # IMAGE_SYM_CLASS_WEAK_EXTERNAL = 105: weak_odr / linkonce_odr
-        # on windows-gnu.  These are typically section 0 (the default
-        # search symbol is the aux record) but still need to appear in
-        # the DLL export table so ctypes can resolve them.
-        is_defined_external = storage_class == 2 and section_num > 0
-        is_weak_external = storage_class == 105
-        if is_defined_external or is_weak_external:
-            if name and not name.startswith('.') and not name.startswith('$'):
-                exports.add(name)
+        if storage_class == 105 and num_aux:  # IMAGE_SYM_CLASS_WEAK_EXTERNAL
+            target = struct.unpack_from('<I', data, entry_offset + 18)[0]
+            if target < num_symbols:
+                section_num = struct.unpack_from('<h', data, sym_table_offset + target * 18 + 12)[0]
+        if (storage_class in (2, 105) and section_num in is_data
+                and name and not name.startswith(('.', '$'))):
+            exports[name] = is_data[section_num]
 
         i += 1 + num_aux
 
@@ -631,7 +635,8 @@ def _pin_win32_dll_implib(link_cmd: List[str], output_file: str) -> List[str]:
 
 
 
-def _write_exports_def(def_file: str, dll_name: str, obj_files: List[str]) -> bool:
+def _write_exports_def(def_file: str, dll_name: str, obj_files: List[str],
+                       *, prefixes=()) -> bool:
     """Write a Windows `.def` file exporting global symbols from `obj_files`.
 
     We pass the generated `.def` as a regular linker input file. This is
@@ -659,14 +664,17 @@ def _write_exports_def(def_file: str, dll_name: str, obj_files: List[str]) -> bo
         if all_uptodate:
             return True
 
-    exports: Set[str] = set()
+    exports = {}
     for obj in obj_files:
         if not obj:
             continue
         low = obj.lower()
         if not (low.endswith('.o') or low.endswith('.obj')):
             continue
-        exports |= _read_coff_exports(obj)
+        exports.update(_read_coff_exports(obj))
+
+    if prefixes:
+        exports = {name: data for name, data in exports.items() if name.startswith(prefixes)}
 
     if not exports:
         return False
@@ -676,8 +684,9 @@ def _write_exports_def(def_file: str, dll_name: str, obj_files: List[str]) -> bo
         with open(def_file, 'w', encoding='utf-8', newline='\n') as f:
             f.write(f'LIBRARY "{dll_name}"\n')
             f.write('EXPORTS\n')
-            for sym in sorted(exports):
-                f.write(f'    {sym}\n')
+            for sym, data in sorted(exports.items()):
+                suffix = ' DATA' if data else ''
+                f.write(f'    {sym}{suffix}\n')
         return True
     except Exception:
         return False
@@ -880,13 +889,20 @@ def try_link_with_linkers(
             # Passing the `.def` as an input file works with zig (windows-gnu)
             # and avoids MSVC-style `/DEF:` flags.
             def_file = None
-            if sys.platform == 'win32' and shared and output_file.lower().endswith('.dll'):
-                link_cmd = _pin_win32_dll_implib(link_cmd, output_file)
+            is_windows_dll = sys.platform == 'win32' and shared and output_file.lower().endswith('.dll')
+            is_windows_extension = (sys.platform == 'win32' and shared
+                                    and output_file.lower().endswith('.pyd'))
+            if is_windows_dll or is_windows_extension:
+                if is_windows_dll:
+                    link_cmd = _pin_win32_dll_implib(link_cmd, output_file)
+                prefixes = (('PyInit_', 'pythoc_pyadapter_', 'pythoc_storage_address_')
+                            if is_windows_extension else ())
                 try:
                     out_idx = link_cmd.index('-o')
                     obj_candidates = [a for a in link_cmd[:out_idx] if a.lower().endswith(('.o', '.obj'))]
                     candidate = os.path.splitext(os.path.abspath(output_file))[0] + '.exports.def'
-                    if _write_exports_def(candidate, os.path.basename(output_file), obj_candidates):
+                    if _write_exports_def(candidate, os.path.basename(output_file),
+                                          obj_candidates, prefixes=prefixes):
                         def_file = candidate
                         if def_file not in link_cmd:
                             link_cmd.insert(out_idx, def_file)
@@ -904,7 +920,7 @@ def try_link_with_linkers(
                 timeout=180,
                 stdin=subprocess.DEVNULL,
             )
-            if def_file is not None:
+            if def_file is not None and is_windows_dll:
                 implib = (
                     os.path.splitext(os.path.abspath(output_file))[0]
                     + '.lib'

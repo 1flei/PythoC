@@ -105,10 +105,11 @@ def read_local_relocation() -> i32:
     return ptr[i32](address)[0] + LazyRelocation.address[0]
 
 
-@compile(linkage='internal')
-class SectionEntries:
-    pc_entry_first: static[i32] = _StaticMember(17, section='pc_test_entries', used=True)
-    pc_entry_second: static[i32] = _StaticMember(23, section='pc_test_entries', used=True)
+if sys.platform.startswith('linux'):
+    @compile(linkage='internal')
+    class SectionEntries:
+        pc_entry_first: static[i32] = _StaticMember(17, section='pc_test_entries', used=True)
+        pc_entry_second: static[i32] = _StaticMember(23, section='pc_test_entries', used=True)
 
 
 @compile
@@ -530,7 +531,11 @@ int main(void) {
 extern int pc_defined_counter, pc_defined_array[3], pc_defined_zero, *pc_counter_address;
 extern int *pc_array_element, pc_legacy_counter;
 extern uintptr_t pc_address_as_word;
+#ifdef __APPLE__
+extern int prefixed_marker __asm__("_abi_v2.marker");
+#else
 extern int prefixed_marker __asm__("abi_v2.marker");
+#endif
 extern union { struct { uint8_t tag; int count; } small; uint8_t bytes[16]; } pc_union_seed;
 extern union {
     struct { uint8_t tag; int *element; int count; } entry;

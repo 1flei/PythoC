@@ -1,18 +1,64 @@
 """Unit tests for link command construction in utils.link_utils."""
 
 import os
+from pathlib import Path
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
+
+from llvmlite import binding, ir
+
+from pythoc.ir_helpers import declare_native_global, define_native_alias, render_native_module
+from pythoc.target_layout import get_target_machine
 
 from pythoc.utils.link_utils import (
     _errno_slot_accessor,
     _preserve_c_errno,
+    _write_exports_def,
     build_link_command,
     file_lock,
 )
+
+
+class TestCOFFExports(unittest.TestCase):
+    def test_keeps_odr_storage_and_marks_data_exports(self):
+        module = ir.Module()
+        module.triple = 'x86_64-w64-windows-gnu'
+        i32 = ir.IntType(32)
+        value, _ = declare_native_global(module, i32, 'Owner.counter', False, None)
+        value.linkage = 'weak_odr'
+        value.initializer = ir.Constant(i32, 19)
+        define_native_alias(module, 'counter_alias', value.name, 'weak', None, None)
+
+        reader = ir.Function(module, ir.FunctionType(i32, []),
+                             'pythoc_storage_address_counter')
+        reader.linkage = 'weak_odr'
+        builder = ir.IRBuilder(reader.append_basic_block())
+        builder.ret(builder.load(value))
+        target = get_target_machine(module.triple)
+        native_module = binding.parse_assembly(render_native_module(module))
+        native_module.verify()
+
+        with tempfile.TemporaryDirectory() as root, patch.object(sys, 'platform', 'win32'):
+            object_file = Path(root, 'storage.o')
+            object_file.write_bytes(target.emit_object(native_module))
+            dll_def = Path(root, 'storage.def')
+            self.assertTrue(_write_exports_def(str(dll_def), 'storage.dll', [str(object_file)]))
+            exports = dll_def.read_text().splitlines()
+            self.assertIn('    Owner.counter DATA', exports)
+            self.assertIn('    counter_alias DATA', exports)
+            self.assertIn('    pythoc_storage_address_counter', exports)
+
+            extension_def = Path(root, 'extension.def')
+            self.assertTrue(_write_exports_def(
+                str(extension_def), 'extension.pyd', [str(object_file)],
+                prefixes=('pythoc_storage_address_',),
+            ))
+            self.assertEqual(extension_def.read_text().splitlines()[2:],
+                             ['    pythoc_storage_address_counter'])
 
 
 class TestBuildLinkCommandExtraFlags(unittest.TestCase):

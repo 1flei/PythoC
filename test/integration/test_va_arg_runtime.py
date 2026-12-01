@@ -134,8 +134,9 @@ def va_read_struct_pair(dummy: i32, *args) -> i64:
     """Read a struct[i64, i64] vararg passed by value."""
     ap = va_start()
     s: StructPairI64 = va_arg(ap, StructPairI64)
+    tail: i64 = va_arg(ap, i64)
     va_end(ap)
-    return s[0] + s[1]
+    return s[0] + s[1] + tail
 
 
 # ============================================================================
@@ -199,7 +200,7 @@ def test_call_read_struct_pair() -> i64:
     p: StructPairI64 = StructPairI64()
     p[0] = 30
     p[1] = 12
-    return va_read_struct_pair(i32(0), p)
+    return va_read_struct_pair(i32(0), p, i64(5))
 
 
 # ============================================================================
@@ -392,7 +393,7 @@ class TestVaArgPythocCallsPythoc(unittest.TestCase):
 
     def test_read_struct_pair(self):
         """struct[i64, i64] passed by value through varargs."""
-        self.assertEqual(test_call_read_struct_pair(), 42)
+        self.assertEqual(test_call_read_struct_pair(), 47)
 
 
 # ============================================================================

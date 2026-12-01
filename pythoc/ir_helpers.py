@@ -1,7 +1,8 @@
 """IR generation helpers for type qualifiers (const, volatile)"""
 import copy
 from dataclasses import dataclass
-from llvmlite import ir
+import json
+from llvmlite import binding, ir
 from typing import Any, Optional
 from .logger import logger
 from .type_descriptor import strip_qualifiers
@@ -153,21 +154,27 @@ class NativeGlobalVariable(ir.GlobalVariable):
 
     visibility = None
 
+    @property
+    def uses_coff_comdat(self):
+        return (self.initializer is not None
+                and self.linkage in ('weak_odr', 'linkonce_odr')
+                and binding.get_triple_parts(self.parent.triple).ObjectFormat == 'COFF')
+
     def descr(self, buf):
         from .config import config
 
         local = config._relocation_model == 'static' and self.linkage != 'extern_weak'
-        if self.linkage in ('internal', 'private') or not (local or self.visibility):
-            return super().descr(buf)
         parts = []
         super().descr(parts)
-        # llvmlite prints linkage first (including implicit external for a
-        # declaration). Adding visibility there would make it emit undef.
-        index = int(bool(self.linkage) or self.initializer is None)
-        if self.visibility:
-            parts.insert(index, self.visibility + ' ')
-        if local:
-            parts.insert(index, 'dso_local ')
+        if self.linkage not in ('internal', 'private'):
+            # Emit visibility separately so llvm receives a declaration.
+            index = int(bool(self.linkage) or self.initializer is None)
+            if self.visibility:
+                parts.insert(index, self.visibility + ' ')
+            if local:
+                parts.insert(index, 'dso_local ')
+        if self.uses_coff_comdat:
+            parts.insert(-1, ', comdat')
         buf.extend(parts)
 
 
@@ -255,9 +262,9 @@ def define_native_alias(module, name, target_name, linkage, visibility, node,
         logger.error(f'Global alias {name!r} requires a definition of {target_name!r}',
                      node=node, exc_type=ValueError)
 
+    weak = linkage in ('weak', 'weak_odr', 'linkonce_odr')
     if declaration is not None:
         contract = getattr(declaration, '_pc_declaration_contract', None)
-        weak = linkage in ('weak', 'weak_odr', 'linkonce_odr')
         if not compatible or (contract is not None and contract[:2] != (weak, visibility)):
             logger.error(f'Conflicting declaration or definition of global alias {name!r}',
                          node=node, exc_type=ValueError)
@@ -267,6 +274,8 @@ def define_native_alias(module, name, target_name, linkage, visibility, node,
     prefix = llvm_symbol_prefix(linkage, visibility)
     kind = 'ifunc' if indirect else 'alias'
     module._pc_native_aliases[name] = _NativeAlias(name, target, prefix, storage, value_type, kind)
+    if weak and binding.get_triple_parts(module.triple).ObjectFormat == 'MachO':
+        _export_macho_weak_alias(module, name, node)
     if used:
         from llvmlite.ir.values import _escape_string
 
@@ -277,14 +286,34 @@ def define_native_alias(module, name, target_name, linkage, visibility, node,
         _retain_native_address(module, address, 'llvm.used')
 
 
+def _export_macho_weak_alias(module, name, node):
+    from .config import config
+
+    machine = binding.get_triple_parts(module.triple).Arch
+    host = binding.get_triple_parts(binding.get_default_triple()).Arch
+    if machine != host and config._object_emitter is None:
+        logger.error('Cross-target weak Mach-O aliases require a target object emitter',
+                     node=node, exc_type=ValueError)
+    # LLVM's Mach-O alias lowering emits .weak_reference even for a definition.
+    symbol = name[1:] if name.startswith('\x01') else '_' + name
+    symbol = json.dumps(symbol, ensure_ascii=False)
+    directive = f'.globl {symbol}\n.weak_definition {symbol}'
+    module._pc_module_asm = (*getattr(module, '_pc_module_asm', ()), directive)
+
+
 def render_native_module(module):
     aliases = getattr(module, '_pc_native_aliases', None)
-    if not aliases:
-        return str(module)
-    rendered = copy.copy(module)
-    rendered.globals = module.globals.copy()
-    rendered.globals.update(aliases)
-    return str(rendered)
+    rendered = module
+    if aliases:
+        rendered = copy.copy(module)
+        rendered.globals = module.globals.copy()
+        rendered.globals.update(aliases)
+    comdats = ''.join(
+        f'${value.get_reference()[1:]} = comdat any\n'
+        for value in rendered.globals.values()
+        if isinstance(value, NativeGlobalVariable) and value.uses_coff_comdat
+    )
+    return str(rendered) + '\n' + comdats if comdats else str(rendered)
 
 
 def set_native_definition_properties(value, alignment, section, used, target_features=''):

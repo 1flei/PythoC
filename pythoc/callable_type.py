@@ -369,7 +369,7 @@ def zero_bytes(base: ptr[i8], size: i64) -> void:
         index = index + i64(1)
 
 
-@compile
+@compile(linkage='internal')
 def release(obj: ptr[void]) -> void:
     if i64(obj) != i64(0):
         Py_DecRef(obj)

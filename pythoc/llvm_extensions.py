@@ -13,8 +13,10 @@ import operator
 import copy
 import struct
 
-from llvmlite import ir
+from llvmlite import binding, ir
 from llvmlite.ir.values import _escape_string
+
+CALLBR_OUTPUTS_ON_TAKEN_EDGES = binding.llvm_version_info >= (16,)
 
 
 class _NativeFunctionAttributes(ir.FunctionAttributes):

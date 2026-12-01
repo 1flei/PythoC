@@ -117,20 +117,19 @@ class VoidPtrVAArgLowering(VAArgLowering):
         return ap
 
     def emit_va_arg(self, builder, va_list_ptr, pc_type, name="") -> Any:
+        from ...target_layout import get_target_layout
+
         target_type = pc_type.get_llvm_type(builder.module.context)
-        slot_size = self.SLOT_SIZE
+        type_sz = get_target_layout(builder.module.triple).primitive(target_type).allocation_size
+        if not type_sz:
+            return ir.Constant(target_type, None)
 
         # Load current arg pointer
         ap_addr = builder.bitcast(va_list_ptr, ir.PointerType(_i8ptr))
         cur_ptr = builder.load(ap_addr, name="argp.cur")
 
-        # Advance by max(type_size, slot_size) rounded up to slot_size
-        type_sz = _type_size(target_type)
-        advance = max(type_sz, slot_size)
-        # Align up to slot_size
-        advance = (advance + slot_size - 1) // slot_size * slot_size
-
-        next_ptr = builder.gep(cur_ptr, [ir.Constant(_i32, advance)],
+        # Both a direct value and an indirect argument pointer occupy one slot.
+        next_ptr = builder.gep(cur_ptr, [ir.Constant(_i32, self.SLOT_SIZE)],
                                name="argp.next")
         builder.store(next_ptr, ap_addr)
 
