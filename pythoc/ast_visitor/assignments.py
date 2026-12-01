@@ -172,7 +172,9 @@ class AssignmentsMixin:
                               source="annotation", line_number=node.lineno, value_ref=rvalue)
 
     def _declare_local_static(self, node, name, pc_type):
-        from ..ir_helpers import declare_native_global, is_thread_local
+        from ..ir_helpers import (
+            declare_native_global, initialize_static_global, is_thread_local,
+        )
         from ..type_descriptor import validate_static_storage
 
         validate_static_storage(pc_type, node, zero_initialized=node.value is None)
@@ -185,9 +187,10 @@ class AssignmentsMixin:
         self.declare_variable(name, pc_type, node, alloca=storage,
                               source="annotation", line_number=node.lineno)
         evaluate = None if node.value is None else lambda: self.visit_rvalue_expression(node.value)
-        storage.initializer = self.type_converter.lower_static_initializer(
+        initializer = self.type_converter.lower_static_initializer(
             pc_type, name, node.value or node, evaluate=evaluate,
         )
+        initialize_static_global(storage, pc_type, initializer)
 
     def visit_Assign(self, node: ast.Assign):
         """Handle assignment statements with automatic type inference"""

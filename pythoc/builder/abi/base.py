@@ -137,7 +137,8 @@ class ABIInfo(ABC):
         """Check if type is a struct type."""
         return isinstance(llvm_type, (ir.LiteralStructType, ir.IdentifiedStructType))
     
-    def is_aggregate_type(self, llvm_type: ir.Type) -> bool:
+    @staticmethod
+    def is_aggregate_type(llvm_type: ir.Type) -> bool:
         """Check if type is an aggregate type (struct or array).
         
         Aggregate types may need ABI coercion for passing/returning.

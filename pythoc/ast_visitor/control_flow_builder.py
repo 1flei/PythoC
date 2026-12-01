@@ -899,12 +899,7 @@ class ControlFlowBuilder:
         # branch/switch targets keep resolving to the block's entry real block.
         phi_pred_map = dict(real_block_map)
         replay = builder.prepare_pcir_replay(self._cfg.blocks.values())
-        ordered = self._cfg.topological_order()
-        reachable_ids = {block.id for block in ordered}
-        ordered.extend(self._cfg.blocks[block_id]
-                       for block_id in sorted(self._cfg.blocks)
-                       if block_id not in reachable_ids)
-        for cfg_block in ordered:
+        for cfg_block in self._cfg.topological_order(include_unreachable=True):
             block_id = cfg_block.id
             if block_id == self._exit_block.id:
                 continue

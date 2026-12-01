@@ -25,7 +25,8 @@ from pythoc import (
     union,
 )
 from pythoc.config import config
-from pythoc.builder.abi import get_target_abi
+from pythoc.builder.abi import get_target_abi, get_va_arg_lowering
+from pythoc.logger import logger
 from pythoc.session import CompileSession
 from pythoc.target_layout import (
     TargetLayout, TypeLayout, get_target_layout, get_target_machine,
@@ -47,6 +48,14 @@ class _CStandardUnion(ctypes.Union):
 
 
 class TestTargetLayout(unittest.TestCase):
+    def test_implicit_abi_selectors_reject_an_unavailable_convention(self):
+        triple = 'riscv64-none-unknown-elf'
+        with redirect_stderr(StringIO()), patch.object(logger, 'raise_on_error', True):
+            for select in (get_target_abi, get_va_arg_lowering):
+                with self.subTest(selector=select.__name__):
+                    with self.assertRaisesRegex(ValueError, 'No native calling convention'):
+                        select(triple)
+
     def test_explicit_arm_abi_uses_arm_pointer_layout_inside_host_scope(self):
         record = struct[ptr[i8]]
         pointer = ir.IntType(8).as_pointer()

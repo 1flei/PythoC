@@ -295,26 +295,14 @@ class CFG:
             if edge.kind == 'loop_back':
                 self.loop_headers.add(edge.target_id)
     
-    def topological_order(self) -> List[CFGBlock]:
-        """Return blocks in topological order (reverse post-order DFS)
-        
-        This ordering ensures that all predecessors of a block (except back edges)
-        are visited before the block itself, which is required for dataflow analysis.
+    def topological_order(self, *, include_unreachable: bool = False) -> List[CFGBlock]:
+        """Return reverse postorder from entry, optionally followed by dead regions.
 
-        Implementation note: uses an explicit stack rather than Python
-        recursion, because regex-style code generators emit CFGs with
-        thousands of blocks (one per FSM state) which overflows
-        Python's default 1000-frame recursion limit.
-
-        Returns:
-            List of CFGBlocks in topological order
+        Replay also needs to order definitions before uses in dead regions.
+        Their edges into live blocks do not change the entry traversal order.
+        Use an explicit stack for generated CFGs with thousands of blocks.
         """
         visited: Set[int] = set()
-        post_order: List[int] = []
-
-        # Each stack frame is (block_id, successors_iterator).  When
-        # the iterator is exhausted we emit the block into post_order.
-        stack: List[Tuple[int, Iterator[int]]] = []
 
         def _iter_forward_successors(block_id: int) -> Iterator[int]:
             for edge in self.get_successors(block_id):
@@ -322,30 +310,31 @@ class CFG:
                 if edge.kind != 'loop_back':
                     yield edge.target_id
 
-        if self.entry_id not in visited:
-            visited.add(self.entry_id)
-            stack.append((self.entry_id, _iter_forward_successors(self.entry_id)))
+        def visit(root: int, post_order: List[CFGBlock]) -> None:
+            if root in visited:
+                return
+            visited.add(root)
+            stack = [(root, _iter_forward_successors(root))]
+            while stack:
+                block_id, successors = stack[-1]
+                for target_id in successors:
+                    if target_id not in visited:
+                        visited.add(target_id)
+                        stack.append((target_id, _iter_forward_successors(target_id)))
+                        break
+                else:
+                    stack.pop()
+                    if block_id in self.blocks:
+                        post_order.append(self.blocks[block_id])
 
-        while stack:
-            block_id, successors = stack[-1]
-            advanced = False
-            for target_id in successors:
-                if target_id in visited:
-                    continue
-                visited.add(target_id)
-                stack.append((target_id, _iter_forward_successors(target_id)))
-                advanced = True
-                break
-            if not advanced:
-                stack.pop()
-                post_order.append(block_id)
-
-        # Reverse post-order gives topological order
-        result = []
-        for block_id in reversed(post_order):
-            if block_id in self.blocks:
-                result.append(self.blocks[block_id])
-
+        result: List[CFGBlock] = []
+        visit(self.entry_id, result)
+        result.reverse()
+        if include_unreachable:
+            dead: List[CFGBlock] = []
+            for block_id in reversed(self.blocks):
+                visit(block_id, dead)
+            result.extend(reversed(dead))
         return result
     
     def iter_blocks(self) -> Iterator[CFGBlock]:

@@ -16,6 +16,7 @@ from pythoc import (
     i32, i64, f64, ptr, array, compile, extern, union, static, const,
     volatile, seq,
 )
+from pythoc.config import config
 from pythoc.libc.stdio import printf
 from pythoc.logger import set_raise_on_error
 from pythoc.build.output_manager import (
@@ -119,6 +120,24 @@ def private_seed_values() -> i32:
     if _PrivateSeeds.__table[0] != 12288 or _PrivateSeeds.__table[2] != 12:
         return 2
     return 0
+
+
+def make_deferred_seed(first):
+    @compile(suffix=first)
+    class DeferredSeed:
+        values: static[array[
+            i32, 2
+        ]] = lambda: (first, first + 1)
+
+    return DeferredSeed
+
+
+DeferredSeed = make_deferred_seed(31)
+
+
+@compile
+def read_deferred_seed() -> i32:
+    return DeferredSeed.values[0] + DeferredSeed.values[1]
 
 
 @compile
@@ -275,6 +294,8 @@ def main() -> i32:
         return 1
     if private_seed_values() != 0:
         return 1
+    if read_deferred_seed() != 63:
+        return 1
     if test_class_static_aggregate_seed() != i32(0):
         return 1
     if test_class_static_shared_storage() != i32(0):
@@ -379,12 +400,55 @@ def test_class_static_linkage_ir() -> bool:
     return True
 
 
+def test_class_static_const_ir() -> bool:
+    @compile
+    class QualifiedSlots:
+        readonly: static[const[array[i32, 2]]] = (73, 89)
+        device: static[const[array[volatile[i32], 2]]] = (17, 23)
+
+    @compile(suffix='qualified_class_static')
+    def read_slots(index: i32) -> i32:
+        return QualifiedSlots.readonly[index] + QualifiedSlots.device[index]
+
+    flush_all_pending_outputs()
+    ir = get_output_manager().get_ir_text(read_slots._group_key)
+    readonly = _global_line(ir, 'QualifiedSlots', 'readonly')
+    device = _global_line(ir, 'QualifiedSlots', 'device')
+    assert readonly is not None and 'constant [2 x i32]' in readonly, readonly
+    assert device is not None and 'global [2 x i32]' in device, device
+    assert read_slots(1) == 112
+    return True
+
+
+@config.override(opt_level=0)
+def test_local_static_const_ir() -> bool:
+    @compile(suffix='qualified_local_static')
+    def read_local_slots(index: i32) -> i32:
+        readonly: static[const[array[i32, 2]]] = (73, 89)
+        device: static[const[array[volatile[i32], 2]]] = (17, 23)
+        return readonly[index] + device[index]
+
+    flush_all_pending_outputs()
+    ir = get_output_manager().get_ir_text(read_local_slots._group_key)
+    symbol = 'read_local_slots_qualified_local_static'
+    readonly = _global_line(ir, symbol, 'readonly')
+    device = _global_line(ir, symbol, 'device')
+    assert readonly is not None and 'constant [2 x i32]' in readonly, readonly
+    assert device is not None and 'global [2 x i32]' in device, device
+    assert read_local_slots(1) == 112
+    return True
+
+
 def run_error_tests() -> bool:
     all_passed = True
     print("\n=== Class Static Error Tests ===\n")
     if not test_error_static_const_member():
         all_passed = False
     if not test_class_static_linkage_ir():
+        all_passed = False
+    if not test_class_static_const_ir():
+        all_passed = False
+    if not test_local_static_const_ir():
         all_passed = False
     print("\n=== Error Tests Complete ===\n")
     return all_passed

@@ -25,7 +25,15 @@ def _uses_aapcs32(triple: str) -> bool:
     return (arch.startswith(('armv', 'thumbv')) and triple.lower().endswith(('eabi', 'eabihf')))
 
 
-def get_target_abi(triple: str = None, *, require_known=False) -> ABIInfo:
+def _abi_target_triple(triple: str | None) -> str:
+    if triple is None or triple == 'unknown-unknown-unknown':
+        from ...target_layout import configured_target_triple
+
+        return configured_target_triple()
+    return triple
+
+
+def get_target_abi(triple: str | None = None) -> ABIInfo:
     """Get ABI handler for target triple.
     
     Args:
@@ -35,14 +43,11 @@ def get_target_abi(triple: str = None, *, require_known=False) -> ABIInfo:
     Returns:
         ABIInfo instance for the target.
     """
-    if triple is None:
-        from ...target_layout import configured_target_triple
-        triple = configured_target_triple()
-    
+    triple = _abi_target_triple(triple)
     triple_lower = triple.lower()
     
     # Parse architecture from triple
-    arch = triple.split('-')[0] if triple else 'x86_64'
+    arch = triple_lower.split('-')[0]
     
     # Check if Windows target
     is_windows = 'windows' in triple_lower or 'win32' in triple_lower or 'mingw' in triple_lower
@@ -69,7 +74,7 @@ def get_target_abi(triple: str = None, *, require_known=False) -> ABIInfo:
     if _uses_aapcs32(triple):
         from .aarch32 import AArch32ABI
         return AArch32ABI(vfp_arguments=triple_lower.endswith('eabihf'), triple=triple)
-    if require_known:
-        from ...logger import logger
-        logger.error(f'No native calling convention for target {triple!r}', exc_type=ValueError)
-    return X86_64ABI()
+    from ...logger import logger
+
+    logger.error(f'No native calling convention for target {triple!r}',
+                 node=logger.current_location(), exc_type=ValueError)

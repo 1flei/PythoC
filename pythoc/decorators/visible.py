@@ -49,20 +49,21 @@ def definition_names(definition, syntax=None):
     """Names read by a definition, including quoted type annotations."""
     from ..type_resolver import TypeResolver
     names = {'__name__', '__builtins__'}
-    if syntax is None and inspect.isclass(definition):
-        for annotation in getattr(definition, '__annotations__', {}).values():
-            if isinstance(annotation, str):
-                names.update(TypeResolver.expression_names(annotation))
-        for member in vars(definition).values():
-            if isinstance(member, (staticmethod, classmethod)):
-                member = member.__func__
-            if inspect.isfunction(member):
-                names.update(definition_names(member))
-        return names
     if syntax is None:
-        from ..utils.inspect_utils import get_function_source_with_inspect
-        source = get_function_source_with_inspect(definition)
-        syntax = ast.parse(textwrap.dedent(source))
+        if inspect.isclass(definition):
+            from .class_methods import _read_class_source
+
+            for annotation in getattr(definition, '__annotations__', {}).values():
+                if isinstance(annotation, str):
+                    names.update(TypeResolver.expression_names(annotation))
+            syntax, _ = _read_class_source(definition)
+            if syntax is None:
+                return names
+        else:
+            from ..utils.inspect_utils import get_function_source_with_inspect
+
+            source = get_function_source_with_inspect(definition)
+            syntax = ast.parse(textwrap.dedent(source))
     for node in ast.walk(syntax):
         if isinstance(node, ast.Name):
             names.add(node.id)

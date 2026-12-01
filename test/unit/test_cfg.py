@@ -151,6 +151,20 @@ class TestCFG(unittest.TestCase):
         self.assertLess(ids.index(1), ids.index(3))
         self.assertLess(ids.index(2), ids.index(3))
     
+    def test_topological_order_includes_dead_regions_after_live_blocks(self):
+        cfg = CFG(func_name="test")
+        entry, live, exit_block, use, definition = [cfg.add_block() for _ in range(5)]
+        cfg.entry_id, cfg.exit_id = entry.id, exit_block.id
+        cfg.add_edge(entry.id, live.id)
+        cfg.add_edge(live.id, exit_block.id)
+        cfg.add_edge(definition.id, use.id)
+        cfg.add_edge(use.id, definition.id, kind='loop_back')
+        cfg.add_edge(use.id, live.id, kind='goto')
+
+        self.assertEqual(cfg.topological_order(), [entry, live, exit_block])
+        self.assertEqual(cfg.topological_order(include_unreachable=True),
+                         [entry, live, exit_block, definition, use])
+
     def test_validate(self):
         cfg = CFG(func_name="test")
         entry = cfg.add_block()

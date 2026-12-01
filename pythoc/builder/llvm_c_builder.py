@@ -327,17 +327,16 @@ class LLVMCBuilder(LLVMBuilder):
     def prepare_pcir_replay(self, blocks):
         from ..ast_visitor.pcir import aggregate_storage_values
         from ..target_layout import get_target_layout
-        from .abi import get_target_abi
+        from .abi import ABIInfo, get_target_abi
 
         module = self._builder.module
-        abi = get_target_abi(module.triple)
         sizes = {}
 
         def can_keep_in_storage(inst):
             if inst.op not in ('load', 'call'):
                 return False
             typ = inst.result.type
-            if not abi.is_aggregate_type(typ):
+            if not ABIInfo.is_aggregate_type(typ):
                 return False
             if typ not in sizes:
                 sizes[typ] = get_target_layout(module.triple).primitive(typ).allocation_size
@@ -349,7 +348,10 @@ class LLVMCBuilder(LLVMBuilder):
             if inst.kwargs.get('native_abi') is not None:
                 return False
             hint = inst.kwargs.get('return_type_hint')
-            return hint is not None and abi.classify_return_type(hint, module.context).is_indirect
+            if hint is None:
+                return False
+            abi = get_target_abi(module.triple)
+            return abi.classify_return_type(hint, module.context).is_indirect
 
         memory_results = aggregate_storage_values(
             blocks, can_keep_in_storage, indirect_return=self._sret_info is not None,

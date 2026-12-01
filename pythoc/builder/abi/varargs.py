@@ -464,21 +464,21 @@ class AArch32VAArgLowering(VAArgLowering):
         return builder.load(typed, align=alignment, name=name or 'va.arg')
 
 
-def get_va_arg_lowering(triple: str = None) -> VAArgLowering:
+def get_va_arg_lowering(triple: str | None = None) -> VAArgLowering:
     """Get the appropriate va_arg lowering for the given target triple.
 
     Args:
-        triple: Target triple string. If None, uses llvmlite default.
+        triple: Target triple string. If None, uses the configured object target.
 
     Returns:
         A VAArgLowering instance.
     """
-    if triple is None:
-        from ...target_layout import configured_target_triple
-        triple = configured_target_triple()
+    from . import _abi_target_triple, _uses_aapcs32, get_target_abi
 
+    triple = _abi_target_triple(triple)
+    get_target_abi(triple)
     triple_lower = triple.lower()
-    arch = triple.split('-')[0]
+    arch = triple_lower.split('-')[0]
     is_windows = (
         'windows' in triple_lower
         or 'win32' in triple_lower
@@ -495,10 +495,8 @@ def get_va_arg_lowering(triple: str = None) -> VAArgLowering:
             return AArch64DarwinVAArgLowering()
         return AArch64AAPCSVAArgLowering()
 
-    from . import _uses_aapcs32
     if _uses_aapcs32(triple):
         return AArch32VAArgLowering()
 
     # x86_64 SysV (Linux, macOS, FreeBSD, ...)
-    # Also used as the fallback for unknown architectures.
     return X86_64SysVVAArgLowering()

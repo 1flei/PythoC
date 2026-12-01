@@ -96,6 +96,17 @@ def is_thread_local(pc_type: Any) -> bool:
     return is_qualifier_type(pc_type, 'thread_local')
 
 
+def initialize_static_global(storage, pc_type, initializer):
+    """Install a static initializer and its storage qualifiers."""
+    from .type_descriptor import _contains_storage
+
+    storage.initializer = initializer
+    storage.global_constant = (
+        storage.linkage != 'common' and is_const(pc_type)
+        and not _contains_storage(pc_type, is_volatile)
+    )
+
+
 def is_link_time_constant(value: Any) -> bool:
     """Check if an IR value is usable inside a constant (static) initializer.
 

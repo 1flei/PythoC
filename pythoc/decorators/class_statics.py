@@ -328,10 +328,10 @@ def _record_storage_layout(typ, seen, records):
 def emit_static_definitions(compiler, group_key, definitions):
     """Lower source-owned static definitions."""
     from ..ir_helpers import (
-        define_storage_address, is_const, is_thread_local, is_volatile,
+        define_storage_address, initialize_static_global, is_thread_local,
         set_native_definition_properties,
     )
-    from ..type_descriptor import _contains_storage, validate_static_storage
+    from ..type_descriptor import validate_static_storage
     from ..type_graph import require_prepared_type
     from ..build.deps import get_dependency_tracker
 
@@ -359,13 +359,10 @@ def emit_static_definitions(compiler, group_key, definitions):
             value = _native_member_address(visitor, owner, name, pc_type, spec, node)
             if value.initializer is None:
                 value.linkage = '' if linkage == 'external' else linkage
-                initializer = declaration.value if declaration is not None else None
-                value.initializer = _native_static_initializer(
-                    visitor, name, pc_type, spec.initializer, initializer or node)
-                value.global_constant = (
-                    linkage != 'common' and is_const(pc_type)
-                    and not _contains_storage(pc_type, is_volatile)
-                )
+                initializer_node = declaration.value if declaration is not None else None
+                initializer = _native_static_initializer(
+                    visitor, name, pc_type, spec.initializer, initializer_node or node)
+                initialize_static_global(value, pc_type, initializer)
                 value._pc_static_definition = definition
                 set_native_definition_properties(value, spec.alignment, spec.section, spec.used)
             elif getattr(value, '_pc_static_definition', None) is not definition:
@@ -464,7 +461,9 @@ def get_or_create_static_global(visitor, decorated_cls, attr_name: str, node):
     with no initializer.
     """
     from ..valueref import wrap_value
-    from ..ir_helpers import declare_native_global, define_storage_address, is_thread_local
+    from ..ir_helpers import (
+        declare_native_global, define_storage_address, initialize_static_global, is_thread_local,
+    )
     from ..build.output_manager import get_output_manager
 
     if visitor.module is None:
@@ -515,11 +514,11 @@ def get_or_create_static_global(visitor, decorated_cls, attr_name: str, node):
             else:
                 global_var.linkage = ''
             declaration = owner_cls._static_field_nodes.get(attr_name)
-            initializer = declaration.value if declaration is not None else None
-            with logger.at_node(initializer or node, source=owner_cls._static_initializer_source):
-                global_var.initializer = _native_static_initializer(
-                    visitor, attr_name, pc_type, spec.initializer, initializer or node)
-            global_var.global_constant = False
+            initializer_node = declaration.value if declaration is not None else None
+            with logger.at_node(initializer_node or node, source=owner_cls._static_initializer_source):
+                initializer = _native_static_initializer(
+                    visitor, attr_name, pc_type, spec.initializer, initializer_node or node)
+            initialize_static_global(global_var, pc_type, initializer)
             define_storage_address(global_var, _static_address_symbol(owner_cls, attr_name))
 
     return wrap_value(global_var, kind='address', type_hint=pc_type,

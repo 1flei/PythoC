@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 import unittest
 
-from pythoc import array, compile, i32, nullptr, ptr, static, void
+from pythoc import array, compile, i32, inline, nullptr, ptr, static, void
 from pythoc.builtin_entities import label, goto, goto_end, defer
 from pythoc.builtin_entities.scoped_label import _indirect_goto, _label_address
 from pythoc.libc.stdio import printf
@@ -719,6 +719,30 @@ def run_error_duplicate_label_nested():
             with label("dup"):  # ERROR: label already defined
                 x = x + 10
         return x
+
+
+@inline
+def conditional_offset(value):
+    return i32(1) if value > 0 else i32(2)
+
+
+@inline
+def add_conditional_offset(value):
+    return value + conditional_offset(value)
+
+
+@compile
+def jump_over_inline(value: i32) -> i32:
+    goto("done")
+    with label("skipped"):
+        return add_conditional_offset(value)
+    with label("done"):
+        return value
+
+
+class TestGotoReplay(DeferredTestCase):
+    def test_jump_over_nested_inline(self):
+        self.assertEqual(jump_over_inline(21), 21)
 
 
 class TestGotoErrors(DeferredTestCase):

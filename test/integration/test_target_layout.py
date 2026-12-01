@@ -171,6 +171,64 @@ with CompileSession(), config.override(save_ir=True):
             self.assertNotIn(arm, deps_path.read_text())
             self.assertEqual(obj_path.read_bytes()[:5], b'\x7fELF\x02')
 
+    def test_explicit_native_abi_needs_only_the_object_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            source = directory / 'payload.py'
+            source.write_text('''\
+import sys
+from pythoc import CompileSession, compile, extern, i32, ptr, sizeof
+from pythoc.artifact import LinkPlan
+from pythoc.artifact.native_abi import NativeABI
+from pythoc.config import config
+
+mode = sys.argv[1]
+abi = NativeABI()
+with CompileSession(), config.override(
+        _target_triple='riscv64-none-unknown-elf', target_cpu='generic-rv64',
+        target_features='+m,+c', save_ir=True):
+    @extern(lib='', native_abi=None if mode == 'implicit_call' else abi)
+    def external(value: i32) -> i32:
+        pass
+
+    @compile(native_abi=None if mode == 'implicit_definition' else abi)
+    def entry(value: i32) -> i32:
+        callback = external
+        return callback(value + i32(sizeof(ptr[i32])))
+
+    LinkPlan.from_compiled_symbols([entry])
+''')
+            repository = str(Path(__file__).resolve().parents[2])
+            environment = os.environ.copy()
+            environment['PYTHONPATH'] = os.pathsep.join(filter(
+                None, (repository, environment.get('PYTHONPATH'))))
+            subprocess.run([sys.executable, source, 'explicit'], cwd=directory,
+                           env=environment, check=True, capture_output=True, text=True)
+            ir_path = directory / 'build' / 'payload.ll'
+            llvm_ir = ir_path.read_text()
+            self.assertIn('riscv64-none-unknown-elf', llvm_ir)
+            self.assertIn('call i32 @external', llvm_ir)
+            self.assertRegex(llvm_ir, r'add i32 .*?, 8')
+            elf_header = ir_path.with_suffix('.o').read_bytes()[:20]
+            self.assertEqual(elf_header[:5], b'\x7fELF\x02')
+            self.assertEqual(int.from_bytes(elf_header[18:20], 'little'), 243)
+
+            lines = source.read_text().splitlines()
+            for mode, statement in (
+                ('implicit_definition', '    def entry(value: i32) -> i32:'),
+                ('implicit_call', '        return callback(value + i32(sizeof(ptr[i32])))'),
+            ):
+                with self.subTest(mode=mode):
+                    workdir = directory / mode
+                    workdir.mkdir()
+                    result = subprocess.run(
+                        [sys.executable, source, mode], cwd=workdir, env=environment,
+                        capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('No native calling convention', result.stderr)
+                    self.assertIn(f'payload.py:{lines.index(statement) + 1}:', result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

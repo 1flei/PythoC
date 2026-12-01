@@ -109,13 +109,10 @@ class LLVMCompiler:
         """Create a new LLVM module"""
         self.module = MetadataModule(name=name, context=ir.Context())
         triple = configured_target_triple()
-        if triple != default_target_triple():
-            from .builder.abi import get_target_abi
-
-            get_target_abi(triple, require_known=True)
-            if {'native', 'host'}.intersection((config.target_cpu, config.target_features)):
-                logger.error('Host CPU settings cannot be used for a foreign target',
-                             exc_type=ValueError)
+        if (triple != default_target_triple()
+                and {'native', 'host'}.intersection((config.target_cpu, config.target_features))):
+            logger.error('Host CPU settings cannot be used for a foreign target',
+                         node=logger.current_location(), exc_type=ValueError)
         self.module.triple = triple
         # Set data layout for correct struct size calculation
         target_machine = get_target_machine(triple)
