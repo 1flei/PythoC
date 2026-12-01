@@ -5,7 +5,9 @@ Enhanced version with modular architecture and comprehensive functionality
 
 import ast
 import sys
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List
 from llvmlite import ir, binding
 from .ast_visitor import LLVMIRVisitor
@@ -14,10 +16,9 @@ from .logger import logger
 from .source import SourceLocation
 from .config import config
 from .debug_info import DebugInfoBuilder, MetadataModule
-from .optimization import optimize_ir
+from .optimization import _validate_level, native_module
 from .ir_helpers import render_native_module
 from .target_layout import (
-    _create_target_machine,
     _target_machine_cache_key,
     configured_target_triple,
     default_target_triple,
@@ -81,8 +82,6 @@ class LLVMCompiler:
     def __init__(self, user_globals=None, *, native_options=None):
         self.module = None
         self.compiled_functions = []
-        # Optimized IR text cache, invalidated whenever a new body is added.
-        self._optimized_ir = None
         self._debug_info = None
 
         self.user_globals = user_globals or {}  # User code's global namespace
@@ -107,6 +106,8 @@ class LLVMCompiler:
     
     def create_module(self, name: str = "main"):
         """Create a new LLVM module"""
+        self._optimization_level = None
+        self._optimized_ir = None
         self.module = MetadataModule(name=name, context=ir.Context())
         triple = configured_target_triple()
         if (triple != default_target_triple()
@@ -255,6 +256,7 @@ class LLVMCompiler:
         logger.debug(f"compile_function_from_ast: {ast_node.name}")
 
         # Any new body added to the module invalidates previously cached optimized IR.
+        self._optimization_level = None
         self._optimized_ir = None
 
         # Only create a fresh module if requested or if no module exists
@@ -615,7 +617,12 @@ class LLVMCompiler:
     
     def get_ir(self) -> str:
         """Return LLVM IR as text, preferring the optimized version if present."""
-        if self._optimized_ir:
+        if self._optimization_level is not None and self._optimized_ir is None:
+            # Native emission consumes its ModuleRef. Rebuild the pre-emission
+            # view only if a caller subsequently asks to inspect it.
+            with self.native_scope():
+                self.optimize_module(self._optimization_level)
+        if self._optimized_ir is not None:
             return self._optimized_ir
         if self.module is None:
             return ""
@@ -630,74 +637,73 @@ class LLVMCompiler:
 
     def save_ir_to_file(self, filename: str):
         """Save the LLVM IR to a file (optimized version if available)"""
-        if self.module is None:
-            return
-        
-        with open(filename, 'w') as f:
-            f.write(self.get_ir())
+        if self.module is not None:
+            Path(filename).write_text(self.get_ir(), encoding='utf-8')
     
+    @contextmanager
+    def _native_module(self, source, level=None, *, emit_object=False):
+        with ExitStack() as resources:
+            try:
+                native = resources.enter_context(
+                    native_module(source, level, emit_object=emit_object))
+            except RuntimeError as error:
+                from tempfile import NamedTemporaryFile
+                try:
+                    with NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.ll',
+                                            prefix='pythoc_error_', delete=False) as dump:
+                        dump.write(source)
+                    detail = f"Module IR written to: {dump.name}"
+                except OSError as write_error:
+                    detail = f"Failed to write IR: {write_error}"
+                logger.error(f"LLVM module preparation failed: {error}\n{detail}",
+                             node=logger.current_location())
+            yield native
+
     def verify_module(self) -> bool:
-        """Verify the LLVM module"""
+        """Verify the unoptimized module."""
         if self.module is None:
             return False
-        
-        # Parse the module to check for errors
-        try:
-            module_str = self.get_unoptimized_ir()
-            llvm_module = binding.parse_assembly(module_str)
-            llvm_module.verify()
-        except Exception as e:
-            # Write IR to temp file for debugging
-            import tempfile
-            import os
-            try:
-                ir_str = self.get_unoptimized_ir()
-                # Create temp file in system temp directory
-                fd, ir_path = tempfile.mkstemp(suffix='.ll', prefix='pythoc_error_')
-                with os.fdopen(fd, 'w') as f:
-                    f.write(ir_str)
-            except Exception as write_err:
-                detail = f"Failed to write IR: {write_err}"
-            else:
-                detail = f"Module IR written to: {ir_path}"
-            logger.error(f"Verification failed: {e}\n{detail}")
-        return True
-    
+        with self._native_module(self.get_unoptimized_ir()):
+            return True
+
     def optimize_module(self, optimization_level: int = 2):
-        """Optimize with the default pipeline supported by this LLVM binding."""
+        """Materialize optimized IR text for inspection."""
         if self.module is None:
             return
-        try:
-            self._optimized_ir = optimize_ir(
-                self.get_unoptimized_ir(), optimization_level,
-            )
-        except Exception as e:
-            raise RuntimeError(f"Optimization failed: {e}") from e
+        _validate_level(optimization_level)
+        with self._native_module(self.get_unoptimized_ir(), optimization_level) as (module, _):
+            self._optimized_ir = str(module)
+            self._optimization_level = optimization_level
 
-    def compile_to_object(self, filename: str):
-        """Compile the LLVM IR to an object file"""
+    def compile_to_object(self, filename: str, *, optimization_level=None,
+                          ir_file=None, unopt_ir_file=None):
+        """Optimize and emit one object, optionally saving both IR views."""
         if self.module is None:
-            raise RuntimeError("No module to compile")
-        
-        # Use optimized IR if available, otherwise use original module
-        ir_to_compile = self.get_ir()
-        
+            logger.error("No module to compile", node=logger.current_location())
+
+        # A standalone caller can explicitly optimize before asking for an object.
+        text = None
+        if optimization_level is None:
+            optimization_level = self._optimization_level
+            text = self._optimized_ir
+        source = self.get_unoptimized_ir() if text is None else text
+        if unopt_ir_file is not None:
+            raw = source if text is None else self.get_unoptimized_ir()
+            Path(unopt_ir_file).write_text(raw, encoding='utf-8')
         emitter = self._native_options['_object_emitter']
-        if emitter is not None:
-            emitter.emit(ir_to_compile, filename)
-            return
-
-        # Parse the IR
-        llvm_module = binding.parse_assembly(ir_to_compile)
-        
-        # Respect the relocation model selected for this object.
-        target = binding.Target.from_triple(self.module.triple)
-        target_machine = _create_target_machine(
-            target, codemodel='default')
-        
-        # Compile to object code
-        with open(filename, 'wb') as f:
-            f.write(target_machine.emit_object(llvm_module))
+        run_level = optimization_level if text is None else None
+        with self._native_module(source, run_level,
+                                 emit_object=emitter is None) as (module, machine):
+            if ir_file is not None or emitter is not None:
+                text = source if run_level is None else str(module)
+            if ir_file is not None:
+                Path(ir_file).write_text(text, encoding='utf-8')
+            if emitter is None:
+                Path(filename).write_bytes(machine.emit_object(module))
+            else:
+                emitter.emit(text, filename)
+        self._optimization_level = optimization_level
+        self._optimized_ir = text if optimization_level is not None else None
     
     def compile_to_executable(self, output_name: str, obj_file: str):
         """

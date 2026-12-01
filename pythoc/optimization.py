@@ -1,5 +1,7 @@
 """Version-compatible native LLVM optimization pipelines."""
 
+from contextlib import ExitStack, contextmanager
+
 import llvmlite
 from llvmlite import binding
 
@@ -8,7 +10,7 @@ from .target_layout import _create_target_machine
 
 
 _HAS_DEFAULT_NEW_PM = hasattr(binding, 'create_pass_builder')
-_PIPELINE_POLICY = 'llvm-default-v1'
+_PIPELINE_POLICY = 'llvm-default-v2'
 
 
 def _validate_level(level):
@@ -16,10 +18,18 @@ def _validate_level(level):
         raise ValueError('optimization level must be an integer from 0 to 3')
 
 
+def _use_new_pm(level):
+    # llvmlite 0.44 has the default new pipeline, but exposes GlobalDCE
+    # as a standalone pass only through its legacy manager.
+    return _HAS_DEFAULT_NEW_PM and (
+        level != 0 or hasattr(binding.newpassmanagers.ModulePassManager,
+                              'add_global_dead_code_eliminate_pass'))
+
+
 def optimization_identity(level):
     """Identify output-affecting pipeline settings across cached builds."""
     _validate_level(level)
-    manager = 'new' if _HAS_DEFAULT_NEW_PM else 'legacy'
+    manager = 'new' if _use_new_pm(level) else 'legacy'
     llvm_version = '.'.join(map(str, binding.llvm_version_info))
     return (f'{_PIPELINE_POLICY}:llvmlite={llvmlite.__version__}:'
             f'llvm={llvm_version}:pm={manager}:O{level}:size={config._opt_size}:'
@@ -27,20 +37,34 @@ def optimization_identity(level):
             f'discard-unused={int(config._discard_unused_definitions)}')
 
 
-def optimize_ir(ir_text, level):
-    """Use the installed LLVM's default pipeline, preserving old bindings."""
-    _validate_level(level)
-    with binding.parse_assembly(ir_text) as module:
+@contextmanager
+def native_module(ir_text, level=None, *, emit_object=False):
+    """Own one verified module and its target for the duration of a backend job."""
+    if level is not None:
+        _validate_level(level)
+    run_passes = level is not None and (level != 0 or config._discard_unused_definitions)
+    with ExitStack() as resources:
+        context = resources.enter_context(binding.create_context())
+        module = resources.enter_context(binding.parse_assembly(ir_text, context))
         module.verify()
-        if level == 0 and not config._discard_unused_definitions:
-            return str(module)
-        target = binding.Target.from_triple(module.triple)
-        with _create_target_machine(target) as target_machine:
-            if _HAS_DEFAULT_NEW_PM:
+        target_machine = None
+        if run_passes or emit_object:
+            target = binding.Target.from_triple(module.triple)
+            target_machine = resources.enter_context(
+                _create_target_machine(target, codemodel='default'))
+        if run_passes:
+            if _use_new_pm(level):
                 _run_new(module, target_machine, level)
             else:
                 _run_legacy(module, target_machine, level)
-        module.verify()
+            module.verify()
+        yield module, target_machine
+
+
+def optimize_ir(ir_text, level):
+    """Return optimized text for callers that explicitly request LLVM IR."""
+    _validate_level(level)
+    with native_module(ir_text, level) as (module, _):
         return str(module)
 
 

@@ -659,10 +659,9 @@ class OutputManager:
         fails with ``EACCES`` whenever the DLL is already mapped into
         the running process.
 
-        This method instead materialises the IR purely in memory by
-        replaying the cached compilation callbacks against a fresh
-        ``LLVMCompiler``.  ``flush_all()`` and the on-disk ``.o`` are
-        left untouched.
+        A freshly compiled group can supply its lowered module. After a
+        disk-cache hit, replay its callbacks against a scratch compiler.
+        Both paths inspect the IR at the published optimization level.
 
         Returns:
             The optimised IR text as a string.
@@ -717,14 +716,8 @@ class OutputManager:
 
         self._lower_native_directives(scratch, group)
         self._lower_global_aliases(scratch, group)
-        if not scratch.verify_module():
-            raise RuntimeError(
-                f"in-memory IR materialisation failed verification "
-                f"for group {group_key!r}"
-            )
-
         from ..config import config
-        scratch.optimize_module(optimization_level=int(config.opt_level))
+        scratch.optimize_module(int(group.get('_cached_opt_level', config.opt_level)))
         return scratch.get_ir()
 
     def _drain_next_compile_iteration(self, group_key, compiled_funcs) -> _CompileIteration:
@@ -1036,6 +1029,7 @@ class OutputManager:
             )
 
         self._restore_deps_from_cache(group_key, group)
+        group['_cached_opt_level'] = int(config.opt_level)
         self._flushed_groups.add(group_key)
 
         if group_key in self._pending_compilations:
@@ -1062,25 +1056,17 @@ class OutputManager:
         existing_symbols = set(group.get('compiled_symbols', set()))
         compiled_symbols = existing_symbols | compile_result.compiled_symbols
 
-        if not compiler.verify_module():
-            raise RuntimeError(f"Module verification failed for group {group_key}")
-
         from ..config import config
 
-        if config.save_unopt_ir:
-            unopt_ir_file = group['ir_file'].replace('.ll', '.unopt.ll')
-            with open(unopt_ir_file, 'w') as f:
-                f.write(compiler.get_unoptimized_ir())
-
-        opt_level = int(config.opt_level)
-        compiler.optimize_module(optimization_level=opt_level)
-
         # Write .o atomically so concurrent readers never see a half-written file.
-        # The .ll text is a debug artifact, controlled by config.save_ir.
         tmp_obj = obj_file + '.tmp.' + str(os.getpid())
-        if config.save_ir:
-            compiler.save_ir_to_file(group['ir_file'])
-        compiler.compile_to_object(tmp_obj)
+        ir_file = group['ir_file']
+        compiler.compile_to_object(
+            tmp_obj, optimization_level=int(config.opt_level),
+            ir_file=ir_file if config.save_ir else None,
+            unopt_ir_file=(os.path.splitext(ir_file)[0] + '.unopt.ll'
+                           if config.save_unopt_ir else None),
+        )
         _atomic_replace(tmp_obj, obj_file)
 
         group['compiled_symbols'] = compiled_symbols

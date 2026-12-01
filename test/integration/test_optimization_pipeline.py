@@ -1,7 +1,15 @@
 """Optimized native loops preserve pointer aliases and observable effects."""
 
+import os
+import tempfile
 import unittest
-from pythoc import compile, array, i32, i64, u64, ptr, static
+from pathlib import Path
+
+from pythoc import (
+    CompileSession, array, compile, flush_all_pending_outputs, i32, i64, ptr, static, u64,
+)
+from pythoc.build.output_manager import get_output_manager
+from pythoc.config import config
 
 
 @compile
@@ -90,6 +98,33 @@ def reference(count, alias):
 
 
 class OptimizationPipelineTest(unittest.TestCase):
+    def test_inspect_published_ir_after_cold_and_cached_builds(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory.name)
+        results = []
+        for _ in range(2):
+            with CompileSession(), config.override(opt_level=2, save_ir=False, save_unopt_ir=False):
+                @compile
+                def increment(value: i64) -> i64:
+                    slot: i64 = value
+                    return slot + 1
+
+                flush_all_pending_outputs()
+                manager = get_output_manager()
+                key = increment._group_key
+                obj = Path(manager.get_group(key)['obj_file'])
+                mtime = obj.stat().st_mtime_ns
+                with config.override(opt_level=0):
+                    text = manager.get_ir_text(key)
+                self.assertIn('add ', text)
+                self.assertNotIn('alloca ', text)
+                self.assertEqual(obj.stat().st_mtime_ns, mtime)
+                self.assertFalse(obj.with_suffix('.ll').exists())
+                results.append((mtime, text))
+        self.assertEqual(results[0], results[1])
+
     def test_loop_dispatch_and_aliasing(self):
         for count in [0, 1, 2, 3, 15, 127, 1007]:
             for alias in [0, 1]:
