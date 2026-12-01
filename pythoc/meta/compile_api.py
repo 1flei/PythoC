@@ -52,7 +52,6 @@ def compile_ast(
     debug_source=None,
     effect_suffix=INHERIT_EFFECT_SUFFIX,
     effect_scope=None,
-    _effect_override_names=None,
     group_key=None,
     copy_ast=True,
     debug=False,
@@ -172,7 +171,7 @@ def compile_ast(
     if group_key is not None and effect_suffix is INHERIT_EFFECT_SUFFIX:
         effect_suffix = group_key[3]
     effect_suffix = resolve_effect_suffix(effect_suffix)
-    definition_context = capture_compile_context(effect_suffix, _effect_override_names)
+    definition_context = capture_compile_context(effect_suffix)
 
     # Build mangled name
     actual_func_name = func_name
@@ -355,7 +354,7 @@ def compile_ast(
 
     compile_callback = _make_compile_callback(wrapper, func_info)
 
-    def specialize(effect_key, scope, override_names):
+    def specialize(effect_key, scope):
         st = wrapper._binding
         return compile_ast(
             fn_ast, name=func_name, param_types=param_type_hints,
@@ -364,8 +363,7 @@ def compile_ast(
             visibility=visibility,
             _native_abi=_native_abi,
             source_file=st.source_file, source_code=source_code, start_line=start_line,
-            effect_suffix=effect_key, effect_scope=scope,
-            _effect_override_names=override_names)
+            effect_suffix=effect_key, effect_scope=scope)
 
     binding_state.specialize = specialize
 

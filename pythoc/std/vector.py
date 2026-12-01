@@ -57,7 +57,8 @@ def Vector(element_type, inline_capacity=0, size_type=u64):
     def valid_index(index: size_type, length: size_type) -> bool:
         return index >= 0 and index < length
 
-    type_suffix = (element_type, inline_capacity, size_type)
+    type_suffix = dict(element_type=element_type, inline_capacity=inline_capacity,
+                       size_type=size_type, mem=effect.mem)
 
     @compile(suffix=type_suffix)
     class _Vector:

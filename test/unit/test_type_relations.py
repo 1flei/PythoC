@@ -61,6 +61,39 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertFalse(ImplicitCoercer.are_compatible_pointers(ptr[left], ptr[right]))
         self.assertTrue(can_convert(ptr[left], ptr[right], mode='explicit'))
 
+    def test_named_record_copies_keep_the_source_type(self):
+        first = create_struct_type([i32], ['x'], python_class=type('First', (), {}))
+        second = create_struct_type([i32], ['x'], python_class=type('Second', (), {}))
+        fields = create_struct_type([i32])
+        self.assertTrue(can_convert(first, const[first]))
+        self.assertTrue(can_convert(fields, first))
+        self.assertFalse(can_convert(first, second))
+        self.assertFalse(can_convert(first, fields))
+        self.assertFalse(can_convert(create_struct_type([first]), create_struct_type([second])))
+        self.assertTrue(can_convert(first, second, mode='explicit'))
+
+    def test_record_suffix_identity_survives_a_short_name_collision(self):
+        from pythoc import compile
+        from pythoc.utils.naming import NormalizedSuffix
+
+        def record(value):
+            @compile(suffix=NormalizedSuffix('same_display', normalize_suffix(value).identity))
+            class Record:
+                field: i32
+
+                def marker() -> i32:
+                    return 1
+            return Record
+
+        first, other, repeated = record('a'), record('b'), record('a')
+        self.assertTrue(same_type(first, repeated))
+        self.assertEqual(get_type_id(first), get_type_id(repeated))
+        self.assertFalse(same_type(first, other))
+        self.assertNotEqual(get_type_id(first), get_type_id(other))
+        self.assertFalse(can_convert(ptr[first], ptr[other]))
+        self.assertNotEqual(first.marker._binding.group_key, other.marker._binding.group_key)
+        self.assertEqual(first.marker._binding.group_key, repeated.marker._binding.group_key)
+
     def test_pointee_qualifiers_are_directional(self):
         self.assertTrue(can_convert(ptr[i32], ptr[const[i32]]))
         self.assertFalse(can_convert(ptr[const[i32]], ptr[i32]))
@@ -177,11 +210,18 @@ class TypeRelationsTest(unittest.TestCase):
                 "from pythoc.type_id import get_type_id\n"
                 "from pythoc.std.refinement import nonnull, positive, in_range\n"
                 "from pythoc import f128\n"
+                "from types import SimpleNamespace\n"
+                "from pythoc import effect\n"
+                "from pythoc.std.mem import DefaultMem\n"
+                "from pythoc.std.vector import Vector\n"
                 "from pythoc.builtin_entities.struct import create_struct_type\n"
                 "from pythoc.build.artifact_identity import verify_artifact_identity\n"
                 "record = create_struct_type([ptr[i32]], ['value'])\n"
                 "types = [i32, ptr[const[i32]], array[i32, 3], record, refined[i32, 'checked'], "
-                "nonnull(ptr[i32]), positive(i32), in_range(i32, 0, 10), f128]\n"
+                "nonnull(ptr[i32]), positive(i32), in_range(i32, 0, 10), f128, Vector(i32)]\n"
+                "with effect(mem=SimpleNamespace(**vars(DefaultMem)), suffix='named_heap'):\n"
+                "    types.append(Vector(i32))\n"
+                "assert get_type_id(types[-2]) != get_type_id(types[-1])\n"
                 "opaque = refined[i32, lambda value: value > 0]\n"
                 "suffix = ptr[i64] if sys.argv[2] == 'collision' else ptr[i32]\n"
                 "verify_artifact_identity(sys.argv[1] + '/short.o', sys.argv[1] + '/short.so', "

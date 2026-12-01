@@ -110,6 +110,16 @@ class TestEffectImportScope(unittest.TestCase):
         self.assertEqual(first(), 11)
         self.assertEqual(self.module.function(), 0)
 
+    def test_reused_import_label_requires_matching_inherited_suffixes(self):
+        with effect(import_value=11, suffix='left'):
+            with effect(other=7, suffix='combined'):
+                from _pc_effect_scope_fixture import function
+        self.assertEqual(function(), 11)
+        with effect(import_value=11, suffix='right'):
+            with effect(other=7, suffix='combined'):
+                with self.assertRaisesRegex(ValueError, 'different import bindings'):
+                    from _pc_effect_scope_fixture import function
+
     def test_suffix_bindings_preserve_python_value_types(self):
         with effect(import_value=True, suffix='typed'):
             from _pc_effect_scope_fixture import function
@@ -523,6 +533,19 @@ class TestEffectProviderIsolation(unittest.TestCase):
             with restore_effect_context(captured):
                 with effect(value=11, suffix='arena'):
                     self.assertEqual(effect.get_effect_impl('value'), 7)
+
+    def test_capture_restores_the_provider_and_its_original_label(self):
+        from pythoc.utils.naming import normalize_suffix
+
+        with effect(import_value=11, suffix='arena'):
+            with effect(other=7, suffix='trace'):
+                snapshot = capture_effect_context()
+        effect.import_value = 22
+        with restore_effect_context(snapshot):
+            self.assertEqual(effect.get_effect_impl('import_value'), 11)
+            self.assertEqual(normalize_suffix(effect.import_value), 'arena')
+            self.assertEqual(normalize_suffix(effect.other), 'trace')
+        self.assertIsNone(normalize_suffix(effect.import_value))
 
     def test_default_registered_during_override_survives_exit(self):
         manager = Effect()

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from pythoc import compile, effect, enum, union, i32
+from pythoc.type_descriptor import same_type
 
 
 effect.default(class_method_value=7)
@@ -54,8 +55,22 @@ with effect(class_method_value=11, suffix='class_methods_first'):
 with effect(class_method_value=22, suffix='class_methods_second'):
     second = make_classes('bound_class_methods')
 
+slot = effect.class_method_value
+slot_default = make_classes(slot)
+with effect(class_method_value=11, suffix='type_eleven'):
+    slot_eleven = make_classes(slot)
+    with effect(unrelated=42, suffix='type_trace'):
+        slot_inherited = make_classes(slot)
+
 
 class TestClassMethodEffect(unittest.TestCase):
+    def test_effect_as_a_type_suffix(self):
+        self.assertFalse(same_type(slot_default.record, slot_eleven.record))
+        self.assertTrue(same_type(slot_eleven.record, slot_inherited.record))
+        self.assertEqual(slot_default.call_methods(), 21)
+        self.assertEqual(slot_eleven.call_methods(), 33)
+        self.assertEqual(slot_inherited.call_methods(), 33)
+
     def test_all_class_decorators_capture_effect(self):
         for definitions, value in ((default, 7), (first, 11), (second, 22)):
             with self.subTest(value=value):

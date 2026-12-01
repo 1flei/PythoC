@@ -14,6 +14,14 @@ class NormalizedSuffix(str):
         result.identity = identity
         return result
 
+    def differing_parameters(self, other):
+        """Name the differing arguments of two dictionary specializations."""
+        if self.identity[0] != 'dict' or other.identity[0] != 'dict':
+            return ()
+        left, right = dict(self.identity[1]), dict(other.identity[1])
+        return tuple(sorted(key[1] for key in left.keys() | right.keys()
+                            if key[0] == 'str' and left.get(key) != right.get(key)))
+
 
 _SYMBOL_SAFE_RE = re.compile(r'[^0-9A-Za-z_]+')
 _UNDERSCORE_RE = re.compile(r'_+')
@@ -59,6 +67,9 @@ def normalize_suffix(suffix):
     Returns:
         Normalized suffix string or None
     """
+    from ..effect import EffectNamespace
+    if isinstance(suffix, EffectNamespace):
+        suffix = suffix._get_suffix()
     if suffix is None:
         return None
     if isinstance(suffix, NormalizedSuffix):

@@ -10,7 +10,7 @@ Type classes (i32, f64, etc.) are now used directly instead of PCType instances.
 """
 
 from __future__ import annotations
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Optional, Any, Dict, List, Union, TYPE_CHECKING
 from llvmlite import ir
 import ast
@@ -49,28 +49,26 @@ def resolve_effect_suffix(suffix=INHERIT_EFFECT_SUFFIX):
     return normalize_suffix(suffix) if suffix is not None else None
 
 
-def validate_effect_context(effect_suffix, override_names=None):
+def validate_effect_context(effect_suffix):
     """Validate a definition request before looking up a specialization."""
     from .effect import _current_effect
     if effect_suffix is not None:
         manager = _current_effect()
         scope = manager._scope.get()
-        if override_names is not None:
-            scope = replace(scope, override_names=frozenset(override_names))
         if not scope.replay:
             manager._register_import_bindings(effect_suffix, scope)
 
 
-def capture_compile_context(effect_suffix, override_names=None):
+def capture_compile_context(effect_suffix):
     """Definition-time context shared by source and generated functions."""
-    from .effect import capture_effect_context, capture_effect_override_names
+    from .effect import _current_effect
     from .session import CompileSession
-    validate_effect_context(effect_suffix, override_names)
+    validate_effect_context(effect_suffix)
+    scope = _current_effect()._capture_scope(effect_suffix)
     return dict(
         effect_suffix=effect_suffix,
-        captured_effect_context=capture_effect_context(),
-        effect_override_names=(capture_effect_override_names()
-                               if override_names is None else set(override_names)),
+        captured_effect_context=scope,
+        effect_override_names=scope.override_suffixes.keys(),
         session=CompileSession.current(),
     )
 

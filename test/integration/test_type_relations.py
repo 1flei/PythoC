@@ -47,6 +47,37 @@ class TypeRelationsTest(unittest.TestCase):
         finally:
             clear_failed_group(wrapper._binding.group_key)
 
+    def test_named_values_and_structural_initializers(self):
+        @compile
+        class Point:
+            x: i32
+            y: i32
+
+        @compile
+        class Offset:
+            x: i32
+            y: i32
+
+        Fields = pythoc.struct[i32, i32]
+
+        @compile(suffix='record_field_initializers')
+        def initialized(x: i32) -> i32:
+            fields: Fields = (x, 1)
+            a: Point = fields
+            b: Point = {'x': a.x, 'y': a.y}
+            c: Point = b
+            d: Offset = (c.x, c.y)
+            return d.x + d.y
+
+        self.assertEqual(initialized(41), 42)
+        for target in (Offset, Fields):
+            with self.subTest(target=target):
+                @compile(suffix=('named_record_return', target))
+                def bad_return(point: Point) -> target:
+                    return point
+
+                self._reject(bad_return, 'named record type differs')
+
     def test_reachable_exit_requires_a_value_including_indirect_returns(self):
         Big = pythoc.struct[i64, i64, i64, i64]
         for result_type, bare in ((i32, False), (i32, True), (Big, False), (Big, True)):

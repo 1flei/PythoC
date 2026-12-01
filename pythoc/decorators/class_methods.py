@@ -127,10 +127,16 @@ def attach_class_methods(
         effect_suffix = get_current_effect_suffix()
 
     attached: List[str] = []
-    class_suffix_parts = [target_cls.__name__]
-    if class_compile_suffix:
-        class_suffix_parts.append(class_compile_suffix)
-    implicit_method_suffix = "_".join(class_suffix_parts)
+    implicit_method_suffix = target_cls.__name__
+    from ..utils.naming import normalize_suffix
+    suffix = normalize_suffix(class_compile_suffix)
+    if suffix:
+        if suffix.identity == ('str', str(suffix)):
+            implicit_method_suffix += '_' + suffix
+        else:
+            # A composite class suffix has a shortened display name. Carry its
+            # full input into the method's native symbol and artifact checks.
+            implicit_method_suffix = normalize_suffix((target_cls.__name__, suffix))
 
     for name, _ast_node in methods:
         member = source_cls.__dict__.get(name)

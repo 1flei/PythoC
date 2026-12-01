@@ -8,6 +8,17 @@ from pythoc.std.set import FlatHashSet
 from pythoc.std.vector import Vector
 
 
+@compile
+def vector_from_import() -> i32:
+    V = Vector(i32)
+    value: V
+    V.init(ptr(value))
+    V.push_back(ptr(value), 37)
+    result = V.get(ptr(value), 0)
+    V.destroy(ptr(value))
+    return result
+
+
 def make_clients():
     SmallVector = Vector(i32, 4)
     HeapVector = Vector(i32, 0)
@@ -90,4 +101,5 @@ def make_clients():
     return SimpleNamespace(
         small_vector=small_vector, heap_vector=heap_vector,
         hash_set=hash_set, hash_map=hash_map,
+        types=(HeapVector, IntMap, IntSet),
     )

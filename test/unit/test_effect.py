@@ -45,7 +45,33 @@ class MockAllocator:
 
 class TestEffectNamespace(unittest.TestCase):
     """Test EffectNamespace class"""
-    
+
+    def test_suffix_is_the_import_label_of_the_named_override(self):
+        from types import SimpleNamespace
+        from pythoc.utils.naming import normalize_suffix
+
+        manager = Effect()
+        provider = SimpleNamespace()
+        manager.default(arena=provider)
+        slot = manager.arena
+        self.assertIsNone(normalize_suffix(slot))
+        parameters = {'nested': [slot, (slot,)]}
+        with manager(arena=provider, suffix='left'):
+            nested = normalize_suffix(parameters)
+            self.assertEqual(normalize_suffix(slot).identity, normalize_suffix('left').identity)
+            self.assertEqual(nested.identity, normalize_suffix({'nested': ['left', ('left',)]}).identity)
+            with manager(unrelated=17, suffix='trace'):
+                self.assertEqual(normalize_suffix(parameters).identity, nested.identity)
+            with manager(arena=provider, suffix='right'):
+                self.assertNotEqual(normalize_suffix(parameters).identity, nested.identity)
+                self.assertIs(normalize_suffix(nested), nested)
+            self.assertEqual(normalize_suffix(parameters).identity, nested.identity)
+        with manager(unrelated=17, suffix='trace_default'):
+            self.assertIsNone(normalize_suffix(slot))
+        manager.arena = provider
+        with manager(arena=SimpleNamespace(), suffix='ignored_by_pin'):
+            self.assertIsNone(normalize_suffix(slot))
+
     def test_create_unbound_namespace(self):
         """Test creating an unbound namespace"""
         ns = EffectNamespace('test')

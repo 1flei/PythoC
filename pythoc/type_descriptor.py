@@ -883,8 +883,9 @@ def format_type(pc_type, parents=()):
 
 
 def _record_conversion_detail(source, target, mode, context, seen):
-    """Find the first aggregate field rejected by the normal relation."""
+    """Explain a record identity mismatch or the first incompatible field."""
     from .schema_protocol import get_schema_field_types, is_schema_type, iter_schema_fields
+    from .type_graph import named_record, record_name
     source, target = strip_qualifiers(source), strip_qualifiers(target)
     if not all(is_schema_type(t) and not getattr(t, '_is_enum', False)
                and not getattr(t, '_is_union', False) for t in (source, target)):
@@ -896,7 +897,8 @@ def _record_conversion_detail(source, target, mode, context, seen):
     source_fields = get_schema_field_types(source)
     target_fields = iter_schema_fields(target)
     if len(source_fields) != len(target_fields):
-        return f'field count differs ({len(source_fields)} vs {len(target_fields)})'
+        return (f'incompatible fields, field count differs '
+                f'({len(source_fields)} vs {len(target_fields)})')
     for first, (index, name, second) in zip(source_fields, target_fields):
         compatible = (same_type(first, second, resolver=context) if mode == 'identity'
                       else can_convert(first, second, mode=mode, context=context))
@@ -904,7 +906,19 @@ def _record_conversion_detail(source, target, mode, context, seen):
             field = repr(name) if name is not None else str(index + 1)
             detail = _record_conversion_detail(first, second, mode, context, seen)
             mismatch = detail or f'{format_type(first)} vs {format_type(second)}'
-            return f'field {field}: {mismatch}'
+            return f'incompatible fields, field {field}: {mismatch}'
+    source_record = named_record(source)
+    if source_record is not None and mode in ('implicit', 'identity'):
+        target_record = named_record(target)
+        if target_record is not None and source_record.get_name() == target_record.get_name():
+            left = getattr(source_record._python_class, '_compile_suffix', None)
+            right = getattr(target_record._python_class, '_compile_suffix', None)
+            if left and right:
+                parameters = left.differing_parameters(right)
+                detail = f" in {', '.join(parameters)}" if parameters else ''
+                return f"specializations of {source_record.get_name()!r} differ{detail}"
+        destination = record_name(target_record) if target_record is not None else 'anonymous struct'
+        return f'named record type differs ({record_name(source_record)} vs {destination})'
     return None
 
 
@@ -920,14 +934,14 @@ def conversion_message(source, target, value, *, mode, context=None):
         message += f": would drop pointee {' and '.join(dropped)}"
     detail = _record_conversion_detail(source, target, mode, context, set())
     if detail is not None:
-        message += f': incompatible fields, {detail}'
-    elif (getattr(strip_qualifiers(source), 'pointee_type', None) is not None
-          and getattr(strip_qualifiers(target), 'pointee_type', None) is not None):
+        return f'{message}: {detail}'
+    if (getattr(strip_qualifiers(source), 'pointee_type', None) is not None
+            and getattr(strip_qualifiers(target), 'pointee_type', None) is not None):
         detail = _record_conversion_detail(strip_qualifiers(source).pointee_type,
                                            strip_qualifiers(target).pointee_type,
                                            'identity', context, set())
         if detail is not None:
-            message += f': pointed-to record {detail}'
+            return f'{message}: pointed-to records: {detail}'
     if mode == 'implicit' and can_convert(source, target, mode='explicit',
                                           value=value, context=context):
         message += '. An explicit cast is allowed.'
@@ -1211,6 +1225,11 @@ def can_convert(source, target, *, mode='implicit', value=None, context=None, _s
     if source_fields is not None or target_fields is not None:
         if source_fields is None or target_fields is None:
             return False
+        from .type_graph import named_record
+        # A stored named value keeps its type on an implicit copy. Anonymous
+        # records and tuple/dict initializers can still supply fields.
+        if mode == 'implicit' and named_record(source) is not None:
+            return False
         return (len(source_fields) == len(target_fields)
                 and all(can_convert(a, b, mode=mode, context=context, _seen=_seen)
                         for a, b in zip(source_fields, target_fields)))
@@ -1394,6 +1413,9 @@ def specialization_key(value, _active=None):
     from .builtin_entities.base import _is_type_like
     if isinstance(value, NormalizedSuffix):
         return ('normalized-suffix', value.identity)
+    from .effect import EffectNamespace
+    if isinstance(value, EffectNamespace):
+        return specialization_key(value._get_suffix())
     if _is_type_like(value):
         from .type_id import get_type_id
         return ('pc-type', get_type_id(value))

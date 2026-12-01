@@ -34,7 +34,8 @@ def FlatHashSet(key_type, size_type=u64, *, hash_fn=None, eq_fn=None):
     KeyPointer = ptr[const[key_type]]
     PresentKey = nonnull(KeyPointer)
 
-    @compile(suffix=(key_type, size_type, hash_fn, eq_fn))
+    @compile(suffix=dict(key_type=key_type, size_type=size_type, hash_fn=hash_fn,
+                         eq_fn=eq_fn, mem=effect.mem))
     class _FlatHashSet:
         size: size_type
         capacity: size_type

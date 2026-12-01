@@ -459,20 +459,13 @@ def _materialize_single_specialization(template_wrapper, effect_key, effect_bind
             logger.debug(f"Materialized default specialization: {state.original_name}")
             return template_wrapper
         # Non-default: call _compile_impl with effect_suffix
-        from ..effect import capture_effect_override_names, restore_effect_context
-        from ..effect import get_current_compilation_context
+        from ..effect import restore_effect_context
         original_scope = state.group_key[1] if state.group_key else None
-        compilation_ctx = get_current_compilation_context()
-        if compilation_ctx:
-            effect_override_names = compilation_ctx.get('effect_override_names', set())
-        else:
-            effect_override_names = capture_effect_override_names()
 
         logger.debug(f"Materializing specialization: {state.original_name}_{effect_key}")
 
         with state.session, restore_effect_context(effect_bindings):
-            specialized_wrapper = state.specialize(
-                effect_key, original_scope, effect_override_names)
+            specialized_wrapper = state.specialize(effect_key, original_scope)
 
         state.effect_specialized_cache[effect_key] = specialized_wrapper
         return specialized_wrapper
@@ -798,6 +791,8 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                 Each function chooses its own suffix. Include any external Python
                 configuration that selects different generated behavior. Reusing
                 the same specialization for different such behavior is undefined.
+                An effect namespace contributes the import suffix that bound it,
+                or None for its default.
         attrs: Set of LLVM function-level attributes (e.g. {'readnone', 'nounwind'}).
                Applied to cross-module `declare` so the optimizer can treat calls
                as pure/no-side-effect, enabling CSE and store forwarding.
@@ -890,7 +885,6 @@ def _compile_impl(func_or_class, option_node,
                   effect_suffix: Optional[str] = None,
                   captured_symbols=None,
                   effect_scope=_SCOPE_NOT_PROVIDED,
-                  effect_override_names=None,
                   fn_attrs=None,
                   linkage=None,
                   visibility=None,
@@ -942,7 +936,7 @@ def _compile_impl(func_or_class, option_node,
     from ..python_call import create_compiled_callable, try_bind_installed_adapter
     from ..session import CompileSession
     session = CompileSession.current()
-    definition_context = capture_compile_context(effect_suffix, effect_override_names)
+    definition_context = capture_compile_context(effect_suffix)
 
     wrapper = create_compiled_callable(func)
     wrapper.__wrapped__ = func
@@ -1323,12 +1317,12 @@ def _compile_impl(func_or_class, option_node,
 
     compile_callback = _make_compile_callback(wrapper, func_info)
 
-    def specialize(effect_key, scope, override_names):
+    def specialize(effect_key, scope):
         st = wrapper._binding
         return _compile_impl(
             func, option_node, compile_suffix=st.compile_suffix, effect_suffix=effect_key,
             captured_symbols=st.captured_symbols, effect_scope=scope,
-            effect_override_names=override_names, fn_attrs=func_info.fn_attrs,
+            fn_attrs=func_info.fn_attrs,
             linkage=func_info.linkage, visibility=func_info.visibility,
             native_abi=func_info.native_abi)
 

@@ -39,14 +39,24 @@ from .effect_graph import node_id_from_group_key
 from .session import CompileSession
 
 
-@dataclass(frozen=True)
-class _EffectScope:
+@dataclass(frozen=True, eq=False)
+class _EffectScope(Mapping[str, Any]):
+    """An import's provider bindings and the suffix that selected each override."""
     bindings: Mapping[str, Any] = field(
         default_factory=lambda: MappingProxyType({}),
     )
     suffixes: tuple = ()
-    override_names: frozenset = frozenset()
+    override_suffixes: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     replay: bool = False
+
+    def __getitem__(self, name):
+        return self.bindings[name]
+
+    def __iter__(self):
+        return iter(self.bindings)
+
+    def __len__(self):
+        return len(self.bindings)
 
 
 _EMPTY_SCOPE = _EffectScope()
@@ -267,12 +277,15 @@ class _EffectImportRequest:
         """Freeze after loading, including the library's pinned declarations."""
         with self.manager._lock:
             bindings = self.manager._capture_context()
+            labels = dict(self.scope.override_suffixes)
             for name in self.manager._direct_assignments:
                 bindings[name] = object.__getattribute__(
                     self.manager._effects[name], '_impl',
                 )
+                labels.pop(name, None)
         scope = replace(
-            self.scope, bindings=MappingProxyType(bindings), replay=True,
+            self.scope, bindings=MappingProxyType(bindings),
+            override_suffixes=MappingProxyType(labels), replay=True,
         )
         return replace(self, scope=scope)
 
@@ -295,12 +308,12 @@ class _EffectImportRequest:
             if is_yield:
                 from .ast_visitor.yield_transform import specialize_yield_wrapper
                 specialized = specialize_yield_wrapper(
-                    value, self.suffix, dict(self.scope.bindings),
+                    value, self.suffix, self.scope,
                 )
             else:
                 specialized = resolve_effect_wrapper(
                     value, suffix=self.suffix,
-                    effect_overrides=dict(self.scope.bindings),
+                    effect_overrides=self.scope,
                 )
         finally:
             self.manager._scope.reset(token)
@@ -444,18 +457,18 @@ def _compile_context_has_override(effect_name: str, visitor=None) -> bool:
     return effect_name in compilation_ctx.get('effect_override_names', set())
 
 
-def _resolve_compile_implementation(manager, name, visitor):
-    """Resolve scalar and namespace effects through the same binding rules."""
+def _resolve_compile_binding(manager, name, visitor):
+    """Return the implementation and the import suffix that selected it."""
     block = _block_bound_impl(name, visitor)
     if block is not None:
-        return block
+        return block, None
     binding = getattr(visitor, 'binding_state', None)
     captured = getattr(binding, 'captured_effect_context', None) or {}
     if (manager.is_direct_assignment(name)
             or _compile_context_has_override(name, visitor)):
-        return captured.get(name, manager._resolve_effect(name))
+        return captured.get(name, manager._resolve_effect(name)), manager._binding_suffix(name)
     default = _module_default_impl(name, _caller_module_from_visitor(visitor))
-    return default if default is not None else manager._resolve_effect(name)
+    return (default if default is not None else manager._resolve_effect(name)), None
 
 
 class EffectNamespace:
@@ -469,10 +482,11 @@ class EffectNamespace:
     to resolve effect.rng.next() to the actual function at compile time.
     """
 
-    def __init__(self, name: str, implementation: Any = None, manager=None):
+    def __init__(self, name: str, implementation: Any = None, manager=None, suffix=None):
         object.__setattr__(self, '_name', name)
         object.__setattr__(self, '_impl', implementation)
         object.__setattr__(self, '_manager', manager)
+        object.__setattr__(self, '_suffix', suffix)
 
     def __getattr__(self, attr: str) -> Any:
         impl = self._get_impl()
@@ -514,6 +528,12 @@ class EffectNamespace:
             return manager._resolve_effect(object.__getattribute__(self, '_name'))
         return object.__getattribute__(self, '_impl')
 
+    def _get_suffix(self):
+        manager = self._manager
+        if manager is None:
+            return self._suffix
+        return manager._binding_suffix(self._name)
+
     def handle_attribute(self, visitor, base, attr_name: str, node):
         """Handle attribute access for compiler integration.
 
@@ -536,10 +556,10 @@ class EffectNamespace:
         record_effect_usage(name, getattr(visitor, 'func_state', None))
 
         manager = object.__getattribute__(self, '_manager')
-        impl = (
-            _resolve_compile_implementation(manager, name, visitor)
-            if manager is not None else self._get_impl()
-        )
+        if manager is None:
+            impl = self._get_impl()
+        else:
+            impl, _ = _resolve_compile_binding(manager, name, visitor)
 
         if impl is None:
             from .logger import logger
@@ -591,17 +611,20 @@ class EffectContext:
         manager = self._effect
         previous = manager._scope.get()
         bindings = dict(previous.bindings)
+        override_suffixes = dict(previous.override_suffixes)
         for name, implementation in self._overrides.items():
-            bindings[name] = (
-                manager.get_effect_impl(name)
-                if manager.is_direct_assignment(name) else implementation
-            )
+            if manager.is_direct_assignment(name):
+                bindings[name] = manager.get_effect_impl(name)
+                override_suffixes.pop(name, None)
+            else:
+                bindings[name] = implementation
+                override_suffixes[name] = self._suffix
         suffixes = previous.suffixes
         if self._suffix is not None:
             suffixes += (self._suffix,)
         scope = _EffectScope(
             MappingProxyType(bindings), suffixes,
-            previous.override_names | frozenset(self._overrides), previous.replay,
+            MappingProxyType(override_suffixes), previous.replay,
         )
         scope_token = manager._scope.set(scope)
         try:
@@ -671,7 +694,7 @@ class Effect:
     @property
     def _override_stack(self) -> tuple:
         """Read-only override names in this execution context."""
-        names = self._scope.get().override_names
+        names = frozenset(self._scope.get().override_suffixes)
         return (names,) if names else ()
 
     def _capture_context(self):
@@ -682,11 +705,22 @@ class Effect:
                 if (value := self._resolve_effect(name)) is not None
             }
 
+    def _capture_scope(self, suffix):
+        scope = self._scope.get() if suffix is not None else _EMPTY_SCOPE
+        with self._lock:
+            labels = scope.override_suffixes
+            if not scope.replay and self._direct_assignments:
+                labels = MappingProxyType({k: v for k, v in labels.items()
+                                           if k not in self._direct_assignments})
+            return _EffectScope(MappingProxyType(self._capture_context()),
+                                (suffix,) if suffix is not None else (), labels, replay=True)
+
     def _register_import_bindings(self, suffix, scope):
         """A suffix denotes one explicit import configuration per session."""
         from .type_descriptor import specialization_key
         bindings = {
-            name: scope.bindings.get(name) for name in scope.override_names
+            name: (label, scope.bindings.get(name))
+            for name, label in scope.override_suffixes.items()
         }
         key = specialization_key(bindings)
         with self._lock:
@@ -818,6 +852,12 @@ class Effect:
             return stack[-1]
         return None
 
+    def _binding_suffix(self, name):
+        scope = self._scope.get()
+        if is_effect_suffix_suppressed() or (not scope.replay and self.is_direct_assignment(name)):
+            return None
+        return scope.override_suffixes.get(name)
+
     def __getattr__(self, name: str) -> Any:
         """
         Access an effect namespace.
@@ -868,11 +908,11 @@ class Effect:
         from .builtin_entities.python_type import PythonType
 
         record_effect_usage(attr_name, getattr(visitor, 'func_state', None))
-        impl = _resolve_compile_implementation(self, attr_name, visitor)
+        impl, suffix = _resolve_compile_binding(self, attr_name, visitor)
         if impl is not None and isinstance(impl, (int, float, bool, str)):
             value_type = PythonType.wrap(impl, is_constant=True)
             return wrap_value(impl, kind="python", type_hint=value_type)
-        ns = EffectNamespace(attr_name, impl)
+        ns = EffectNamespace(attr_name, impl, suffix=suffix)
         ns_type = PythonType.wrap(ns, is_constant=True)
         return wrap_value(ns, kind="python", type_hint=ns_type)
 
@@ -1041,7 +1081,7 @@ def is_effect_suffix_suppressed() -> bool:
     return _suppress_compile_suffix.get()
 
 
-def capture_effect_context() -> Dict[str, Any]:
+def capture_effect_context() -> Mapping[str, Any]:
     """
     Capture the current effect context for later restoration.
 
@@ -1049,26 +1089,26 @@ def capture_effect_context() -> Dict[str, Any]:
     variant's ordinary compilation globals, never these provider references.
 
     Returns:
-        Dict mapping effect name to implementation
+        Read-only mapping of effect names to implementations, retaining import suffixes.
     """
-    return _current_effect()._capture_context()
+    return _current_effect()._capture_scope(get_current_effect_suffix())
 
 
 def capture_effect_override_names() -> Set[str]:
     """Return the active caller override names from nested effect contexts."""
-    return set(_current_effect()._scope.get().override_names)
+    return set(_current_effect()._scope.get().override_suffixes)
 
 
 @contextmanager
-def restore_effect_context(captured: Dict[str, Any]):
+def restore_effect_context(captured: Mapping[str, Any]):
     """
     Context manager to temporarily restore a captured effect context.
 
     Args:
-        captured: Dict from capture_effect_context()
+        captured: Snapshot from capture_effect_context(), or a mapping of provider values
     """
     manager = _current_effect()
-    scope = replace(
+    scope = captured if isinstance(captured, _EffectScope) else replace(
         manager._scope.get(), bindings=MappingProxyType(dict(captured)), replay=True,
     )
     token = manager._scope.set(scope)

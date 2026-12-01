@@ -38,7 +38,8 @@ def FlatHashMap(key_type, value_type, size_type=u64, *, hash_fn=None, eq_fn=None
     Item = struct['key': key_type, 'value': value_type]
     ValuePointer = nonnull(ptr[value_type])
 
-    @compile(suffix=(key_type, value_type, size_type, hash_fn, eq_fn))
+    @compile(suffix=dict(key_type=key_type, value_type=value_type, size_type=size_type,
+                         hash_fn=hash_fn, eq_fn=eq_fn, mem=effect.mem))
     class _FlatHashMap:
         size: size_type
         capacity: size_type

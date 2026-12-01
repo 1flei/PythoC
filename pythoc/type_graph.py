@@ -122,7 +122,10 @@ def _shape(pc_type):
                 else 'union' if _is_union(pc_type) else 'struct')
         record = named_record(pc_type)
         if record is not None:
-            name = record_name(record)
+            # Native symbol/file suffixes are shortened. Type equality must
+            # retain the full specialization, even when display names collide.
+            suffix = getattr(record._python_class, '_compile_suffix', None)
+            name = (record.get_name(), suffix.identity) if suffix else record_name(record)
         elif record_view(pc_type) is not None:
             # Anonymous struct names are derived from field spellings.
             name = kind
