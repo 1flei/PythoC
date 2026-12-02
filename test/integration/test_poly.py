@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from pythoc import *
-from pythoc.std.poly import Poly
 from pythoc.libc.stdio import printf
 
 @compile
@@ -35,7 +34,7 @@ def add_bool(a: bool, b: bool) -> i32:
     return i32(a) + i32(b) + 200
 
 
-add = Poly(add_i32, add_f64, add_if, add_fi, add_i64, add_bool)
+add = poly(add_i32, add_f64, add_if, add_fi, add_i64, add_bool)
 
 @compile
 def add_str(a: ptr[i8], b: ptr[i8]) -> i32:

@@ -392,13 +392,12 @@ sum_8 = make_unrolled_sum(8)
 ```
 
 
-## Library: Polymorphism
+## Polymorphism
 
-PythoC provides compile-time and runtime polymorphism through the `Poly` library:
+PythoC provides compile-time and runtime dispatch through `poly`.
 
 ```python
-from pythoc import compile, i32, f64, ptr, i8, enum
-from pythoc.std.poly import Poly
+from pythoc import poly, compile, i32, f64, ptr, i8, enum
 
 # Define specialized implementations (must have same return type)
 @compile
@@ -414,7 +413,7 @@ def add_mixed(a: i32, b: f64) -> i32:
     return i32(f64(a) + b)
 
 # Create polymorphic function - dispatches based on argument types
-add = Poly(add_i32, add_f64, add_mixed)
+add = poly(add_i32, add_f64, add_mixed)
 
 # Static dispatch - type known at compile-time (zero overhead)
 @compile
@@ -438,8 +437,8 @@ class Number:
 
 @compile
 def test_runtime():
-    a: Number = Number(Number.Int, 42)
-    b: Number = Number(Number.Float, 3.14)
+    a: Number = (Number.Int, 42)
+    b: Number = (Number.Float, 3.14)
     x: i32 = 10
     # add(a, b)  # Compilation error: missing f64 + i32 overloads
     add(x, a)    # OK, dynamic dispatch
@@ -450,7 +449,6 @@ if __name__ == "__main__":
 ```
 
 **Key features**:
-- All implementations must have the same return type
 - Compile-time dispatch when argument types are statically known
 - Runtime dispatch via enum boxing for dynamic polymorphism
 - Extensible - add new implementations via `append()`

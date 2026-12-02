@@ -69,6 +69,7 @@ from .artifact import (
 )
 from .cimport import cimport, cimport_header, cimport_source
 from .builtin_entities.instantiate import instantiate
+from .builtin_entities.poly import poly
 from .utils.link_utils import linklibrary
 from .config import config
 from .forward_ref import mark_type_defined, register_forward_ref_callback
@@ -132,8 +133,9 @@ __all__ = [
     'f16', 'bf16', 'f32', 'f64', 'f128',
     # Other types
     'bool', 'ptr', 'array', 'struct', 'union', 'func', 'enum',
-    # Parametric parameter type
+    # Polymorphism
     'param',
+    'poly',
     # Refined types
     'refined', 'assume', 'refine',
     # Type qualifiers

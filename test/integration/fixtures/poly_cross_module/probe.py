@@ -1,15 +1,14 @@
 """Same-named handlers keep their identity across dispatch and cache reuse."""
 
-from pythoc import compile, i32
-from pythoc.std.poly import Poly
+from pythoc import compile, i32, poly
 
 import first
 import second
 from types_mod import Input
 
 
-one = Poly(first.integer, first.floating)
-two = Poly(second.integer, second.floating)
+one = poly(first.integer, first.floating)
+two = poly(second.integer, second.floating)
 
 
 @compile

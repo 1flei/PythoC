@@ -420,6 +420,20 @@ def _refinement_chain(pc_type):
     return items, pc_type
 
 
+def _missing_refinement_constraints(source, target, context=None):
+    """Return the predicates and proof tags still needed from two refinement chains."""
+    known_predicates = [pred for layer in source for pred in layer._predicates or ()]
+    known_tags = {atom(tag) for layer in source for tag in layer._tags or ()}
+    predicates = []
+    for layer in reversed(target):
+        for predicate in layer._predicates or ():
+            if not any(same_predicate(predicate, known, context) for known in known_predicates):
+                predicates.append(predicate)
+                known_predicates.append(predicate)
+    tags = {atom(tag) for layer in target for tag in layer._tags or ()}
+    return predicates, tags - known_tags
+
+
 def _flags(pc_type):
     """Read storage qualifiers through qualifier and refinement wrappers."""
     flags, seen = {}, set()
@@ -1100,15 +1114,9 @@ def can_convert(source, target, *, mode='implicit', value=None, context=None, _s
                                context=context, _seen=_seen)
         if not same_type(source_base, target_base, resolver=context):
             return False
-        source_predicates = [pred for item in source_refinements
-                             for pred in item._predicates or ()]
-        source_tags = {atom(tag) for item in source_refinements
-                       for tag in item._tags or ()}
-        return (all(any(same_predicate(pred, source_pred, context)
-                        for source_pred in source_predicates)
-                    for item in target_refinements for pred in item._predicates or ())
-                and all(atom(tag) in source_tags for item in target_refinements
-                        for tag in item._tags or ()))
+        predicates, tags = _missing_refinement_constraints(
+            source_refinements, target_refinements, context)
+        return not predicates and not tags
 
     from .builtin_entities.types import void
     if target is void:

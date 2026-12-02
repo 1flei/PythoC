@@ -3,9 +3,8 @@
 import unittest
 
 from pythoc import (
-    CompileSession, compile, consume, enum, i32, inline, linear, meta, ptr, static, typeof,
+    CompileSession, compile, consume, enum, i32, inline, linear, meta, poly, ptr, static, typeof,
 )
-from pythoc.std.poly import Poly
 
 
 @meta.quote
@@ -146,7 +145,7 @@ class Input:
     Value: i32
 
 
-unprepared = Poly(bump)
+unprepared = poly(bump)
 
 
 class UserMetaDispatchTest(unittest.TestCase):

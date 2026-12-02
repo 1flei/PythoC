@@ -958,7 +958,7 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertEqual(borrow(), 7)
 
     def test_poly_replacement_invalidates_dynamic_dispatch(self):
-        from pythoc.std.poly import Poly
+        from pythoc import poly
         number = _create_enum_type([('Value', i32, 0)], i32, node=None)
 
         @compile(suffix='relation_poly_original')
@@ -969,7 +969,7 @@ class TypeRelationsTest(unittest.TestCase):
         def replacement(value: i32) -> i32:
             return value + 2
 
-        dispatch = Poly(original)
+        dispatch = poly(original)
         dispatch.append(replacement)
 
         @compile(suffix='relation_poly_replaced_call')

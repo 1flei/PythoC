@@ -1,9 +1,8 @@
-"""Single-argument Poly calls infer dispatch without explicit preparation."""
+"""Single-argument poly calls infer dispatch without explicit preparation."""
 
 import unittest
 
-from pythoc import compile, consume, enum, i32, linear, struct
-from pythoc.std.poly import Poly
+from pythoc import compile, consume, enum, i32, linear, poly, struct
 from pythoc.std.result import Result as ResultType
 
 
@@ -27,7 +26,7 @@ def function_cost(value: Function) -> i32:
     return value.arity + 10
 
 
-cost = Poly(array_cost, function_cost)
+cost = poly(array_cost, function_cost)
 
 
 @compile
@@ -40,7 +39,7 @@ def function_other(value: Function) -> i32:
     return value.arity + 200
 
 
-other_cost = Poly(array_other, function_other)
+other_cost = poly(array_other, function_other)
 
 
 @compile
@@ -72,7 +71,7 @@ def error_value(error: i32) -> i32:
     return -error
 
 
-consume_outcome = Poly(owned_value, error_value)
+consume_outcome = poly(owned_value, error_value)
 
 
 @compile

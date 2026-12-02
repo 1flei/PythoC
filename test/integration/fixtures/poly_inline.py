@@ -1,4 +1,4 @@
-"""Run Poly in a fresh process with AOT or the build-time queue guard."""
+"""Run poly in a fresh process with AOT or the build-time queue guard."""
 
 from __future__ import annotations
 
@@ -7,8 +7,7 @@ from pathlib import Path
 import sys
 
 import pythoc
-from pythoc import compile, enum, f64, i32, inline, meta, param
-from pythoc.std.poly import Poly
+from pythoc import compile, enum, f64, i32, inline, meta, param, poly
 
 
 @enum(i32)
@@ -33,7 +32,7 @@ def floating_factory(T):
     return floating
 
 
-dispatch = Poly(integer).append_template(floating_factory)
+dispatch = poly(integer).append_template(floating_factory)
 
 
 @compile
@@ -46,8 +45,8 @@ def add_one_factory(T):
     return meta.func('add_one', [('value', T)], T, ast.parse('return value + 1').body)
 
 
-forward = Poly().append_template(lambda T: identity(T))
-add_one = Poly().append_template(add_one_factory)
+forward = poly().append_template(lambda T: identity(T))
+add_one = poly().append_template(add_one_factory)
 
 if '--prepare' in sys.argv:
     specialized_identity = forward.resolve(i32)

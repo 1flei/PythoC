@@ -1,4 +1,4 @@
-"""Poly expands in the caller without creating pending native compilation work."""
+"""poly expands in the caller without creating pending native compilation work."""
 
 import os
 from pathlib import Path
@@ -9,9 +9,8 @@ import unittest
 from unittest.mock import patch
 
 import pythoc
-from pythoc import compile, consume, enum, f64, i32, inline, linear, static, void
+from pythoc import compile, consume, enum, f64, i32, inline, linear, poly, static, void
 from pythoc.build.output_manager import get_output_manager, flush_all_pending_outputs
-from pythoc.std.poly import Poly
 
 
 FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'poly_inline.py'
@@ -85,12 +84,12 @@ def combine_floating(value: f64, owner: Owner) -> i32:
     return i32(value) * 10 + owner.value
 
 
-dispatch = Poly(integer, floating)
-visit = Poly(visit_integer).append_template(
+dispatch = poly(integer, floating)
+visit = poly(visit_integer).append_template(
     lambda T: visit_floating if T is f64 else NotImplemented)
-owners = Poly(integer_owner).append_template(
+owners = poly(integer_owner).append_template(
     lambda T: floating_owner if T is f64 else NotImplemented)
-combine = Poly(combine_integer).append_template(
+combine = poly(combine_integer).append_template(
     lambda T, U: combine_floating if (T, U) == (f64, Owner) else NotImplemented)
 
 
@@ -150,7 +149,7 @@ class PolyInlineTest(unittest.TestCase):
     def setUpClass(cls):
         manager = get_output_manager()
         with patch.object(manager, 'queue_compilation',
-                          side_effect=AssertionError('Poly queued native work during expansion')):
+                          side_effect=AssertionError('poly queued native work during expansion')):
             flush_all_pending_outputs()
 
     def run_probe(self, *, aot, guarded):

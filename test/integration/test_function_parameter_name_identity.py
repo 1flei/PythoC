@@ -2,8 +2,7 @@
 
 import unittest
 
-from pythoc import compile, func, i32, ptr
-from pythoc.std.poly import Poly
+from pythoc import compile, func, i32, poly, ptr
 
 
 def callback_holder(signature):
@@ -30,7 +29,7 @@ def second(value: ptr[NamedY]) -> i32:
     return 22
 
 
-choose = Poly(first, second)
+choose = poly(first, second)
 
 
 @compile

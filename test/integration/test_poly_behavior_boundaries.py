@@ -1,4 +1,4 @@
-"""Poly ownership, real compile failures and stable cross-module dispatch."""
+"""poly ownership, real compile failures and stable cross-module dispatch."""
 
 import os
 from contextlib import redirect_stderr
@@ -11,8 +11,7 @@ import tempfile
 import unittest
 
 import pythoc
-from pythoc import compile, consume, enum, f64, i32, linear, static
-from pythoc.std.poly import Poly
+from pythoc import compile, consume, enum, f64, i32, linear, poly, static
 from pythoc.build.output_manager import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase
@@ -79,7 +78,7 @@ def copy_copy(a: i32, b: i32) -> i32:
     return 4000 + a * 10 + b
 
 
-combine = Poly(owned_owned, owned_copy, copy_owned, copy_copy)
+combine = poly(owned_owned, owned_copy, copy_owned, copy_copy)
 
 
 @compile
@@ -135,7 +134,7 @@ class PolyBehaviorBoundariesTest(DeferredTestCase):
             def integer(value: i32) -> i32:
                 return value
 
-            operation = Poly(integer)
+            operation = poly(integer)
 
             @compile
             def main() -> i32:
@@ -161,7 +160,7 @@ class PolyBehaviorBoundariesTest(DeferredTestCase):
             def floating(value: f64) -> f64:
                 return value
 
-            operation = Poly(integer, floating)
+            operation = poly(integer, floating)
 
             @compile
             def main() -> i32:
@@ -181,7 +180,7 @@ class PolyBehaviorBoundariesTest(DeferredTestCase):
             def integer(value: i32) -> i32:
                 return value
 
-            operation = Poly(integer)
+            operation = poly(integer)
 
             @compile
             def main() -> i32:
@@ -211,7 +210,7 @@ class PolyBehaviorBoundariesTest(DeferredTestCase):
             def copy(item: i32) -> i32:
                 return item
 
-            operation = Poly(owned, copy)
+            operation = poly(owned, copy)
 
             @compile
             def main() -> i32:

@@ -1,4 +1,4 @@
-"""Type factories specialize ordinary Poly calls, including enum payloads."""
+"""Type factories specialize ordinary poly calls, including enum payloads."""
 
 from __future__ import annotations
 
@@ -9,11 +9,10 @@ from io import StringIO
 from types import SimpleNamespace
 
 from pythoc import (
-    compile, effect, enum, f64, i32, i64, inline, meta, param, ptr, refined, static, typeof, u64,
+    compile, effect, enum, f64, i32, i64, inline, meta, param, poly, ptr, refined, static, typeof, u64,
 )
 from pythoc.build.output_manager import flush_all_pending_outputs
 from pythoc.session import CompileSession
-from pythoc.std.poly import Poly
 from pythoc.std.vector import Vector
 from test.utils.test_utils import DeferredTestCase
 
@@ -65,7 +64,7 @@ def dereference_factory(T):
     return forward
 
 
-pointer_dispatch = Poly(inc_integer).append_template(dereference_factory)
+pointer_dispatch = poly(inc_integer).append_template(dereference_factory)
 
 
 @compile
@@ -81,7 +80,7 @@ def run_pointer_forwarding(value: i32, depth: i32) -> i32:
     return pointer_dispatch(ptr(two))
 
 
-inc = Poly().append_template(inc_scalar).append_template(inc_vector).append(inc_integer)
+inc = poly().append_template(inc_scalar).append_template(inc_vector).append(inc_integer)
 IntVec = Vector(i32, inline_capacity=1)
 FloatVec = Vector(f64, inline_capacity=2)
 IntRows = Vector(IntVec, inline_capacity=1)
@@ -176,7 +175,7 @@ def binary_ordered(A, B, /):
     return encode
 
 
-arity_dispatch = (Poly().append_template(lambda: zero_arguments)
+arity_dispatch = (poly().append_template(lambda: zero_arguments)
                   .append_template(unary_fallback).append_template(unary_override)
                   .append_template(binary_ordered).append(inc_integer))
 
@@ -210,7 +209,7 @@ def checked_factory(T):
     return read_checked
 
 
-checked_dispatch = Poly(inc_integer).append_template(checked_factory)
+checked_dispatch = poly(inc_integer).append_template(checked_factory)
 
 
 @compile
@@ -241,7 +240,7 @@ def combine_ints(a: i32, b: i32) -> f64:
     return f64(a * 10 + b)
 
 
-combine = Poly(combine_ints).append_template(combine_payloads)
+combine = poly(combine_ints).append_template(combine_payloads)
 
 
 @compile
@@ -285,8 +284,8 @@ def exact_optional(value: OptionalNumber) -> i32:
     return 100
 
 
-whole_enum = Poly().append_template(whole_enum_factory)
-exact_enum = Poly().append_template(whole_enum_factory).append(exact_optional)
+whole_enum = poly().append_template(whole_enum_factory)
+exact_enum = poly().append_template(whole_enum_factory).append(exact_optional)
 
 
 @compile
@@ -309,7 +308,7 @@ def bias_factory(T):
     return add_bias
 
 
-add_bias = Poly().append_template(bias_factory)
+add_bias = poly().append_template(bias_factory)
 
 with effect(poly_template_bias=SimpleNamespace(amount=7), suffix='small_bias'):
     @compile
@@ -328,8 +327,8 @@ def twice(T: param, x: T) -> T:
     return x + x
 
 
-double = Poly().append_template(lambda T: twice(T))
-double_as_float = Poly().append_template(lambda T: twice(f64))
+double = poly().append_template(lambda T: twice(T))
+double_as_float = poly().append_template(lambda T: twice(f64))
 
 
 @meta.compile_factory
@@ -340,7 +339,7 @@ def subtract_factory(A, B):
     )
 
 
-subtract = Poly().append_template(subtract_factory)
+subtract = poly().append_template(subtract_factory)
 
 
 @compile
@@ -404,19 +403,19 @@ class PolyTemplateTest(DeferredTestCase):
         self.assertEqual(run_native(3, 4.5), 16.5)
 
     def test_bad_target_reports_types_at_the_original_call(self):
-        op = Poly().append_template(lambda T: None)
+        op = poly().append_template(lambda T: None)
         self.assert_call_rejected('invalid_target', op, i64, TypeError,
-                                  'Poly template.*i64.*must return')
+                                  'poly template.*i64.*must return')
 
     def test_declined_static_call_and_factory_error_at_call_site(self):
-        op = Poly().append_template(lambda T: NotImplemented)
+        op = poly().append_template(lambda T: NotImplemented)
         self.assert_call_rejected('declined', op, i64, ValueError,
                                   r'no matching signature for \(i64\)')
 
         def broken(T):
             raise TypeError('factory cannot build this implementation')
 
-        op = Poly().append_template(unary_fallback).append_template(broken)
+        op = poly().append_template(unary_fallback).append_template(broken)
         self.assert_call_rejected('broken_factory', op, i64, TypeError,
                                   'factory cannot build this implementation')
 
@@ -424,11 +423,11 @@ class PolyTemplateTest(DeferredTestCase):
         def only_int(T):
             return inc_integer if T is i32 else NotImplemented
 
-        op = Poly().append_template(only_int)
+        op = poly().append_template(only_int)
         self.assert_call_rejected('partial_payloads', op, Number, ValueError,
                                   r"Variants \['Float'\]: \(f64\)")
 
-        op = Poly().append_template(inc_scalar)
+        op = poly().append_template(inc_scalar)
         self.assert_call_rejected('different_payload_results', op, Number, ValueError,
                                   r'(?s)inconsistent return types.*return i32.*found f64')
 
@@ -436,7 +435,7 @@ class PolyTemplateTest(DeferredTestCase):
         def inferred_result(value):
             return value
 
-        op = Poly(inc_integer).append_template(
+        op = poly(inc_integer).append_template(
             lambda T: inferred_result if T is f64 else NotImplemented)
         self.assert_call_rejected('missing_payload_result', op, Number, TypeError,
                                   'requires a return annotation on inferred_result')
@@ -449,7 +448,7 @@ class PolyTemplateTest(DeferredTestCase):
             def read_pointer(value: ptr[i32]) -> i32:
                 return value[0]
 
-            op = Poly().append_template(lambda T: read_pointer)
+            op = poly().append_template(lambda T: read_pointer)
 
             @compile(suffix='invalid_conversion')
             def from_float(value: f64) -> i32:
