@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import pythoc
-from pythoc import compile, consume, enum, f64, i32, linear, static, void
+from pythoc import compile, consume, enum, f64, i32, inline, linear, static, void
 from pythoc.build.output_manager import get_output_manager, flush_all_pending_outputs
 from pythoc.std.poly import Poly
 
@@ -56,8 +56,8 @@ def visit_integer(value: i32) -> void:
     Counts.visited += value
 
 
-@compile
-def visit_floating(value: f64) -> void:
+@inline
+def visit_floating(value: f64) -> None:
     Counts.visited += i32(value) * 10
 
 
@@ -67,7 +67,7 @@ def integer_owner(value: i32) -> Owner:
     return result
 
 
-@compile
+@inline
 def floating_owner(value: f64) -> Owner:
     result: Owner = (i32(value) * 10, linear())
     return result
@@ -79,16 +79,19 @@ def combine_integer(value: i32, owner: Owner) -> i32:
     return value + owner.value
 
 
-@compile
+@inline
 def combine_floating(value: f64, owner: Owner) -> i32:
     consume(owner.token)
     return i32(value) * 10 + owner.value
 
 
 dispatch = Poly(integer, floating)
-visit = Poly(visit_integer, visit_floating)
-owners = Poly(integer_owner, floating_owner)
-combine = Poly(combine_integer, combine_floating)
+visit = Poly(visit_integer).append_template(
+    lambda T: visit_floating if T is f64 else NotImplemented)
+owners = Poly(integer_owner).append_template(
+    lambda T: floating_owner if T is f64 else NotImplemented)
+combine = Poly(combine_integer).append_template(
+    lambda T, U: combine_floating if (T, U) == (f64, Owner) else NotImplemented)
 
 
 @compile
@@ -150,28 +153,40 @@ class PolyInlineTest(unittest.TestCase):
                           side_effect=AssertionError('Poly queued native work during expansion')):
             flush_all_pending_outputs()
 
-    def run_probe(self, *, aot=False):
+    def run_probe(self, *, aot, guarded):
         with tempfile.TemporaryDirectory(prefix='poly-inline-') as temp:
             env = os.environ.copy()
             compiler_root = str(Path(pythoc.__file__).resolve().parent.parent)
             env['PYTHONPATH'] = os.pathsep.join(
                 [compiler_root, env.get('PYTHONPATH', '')])
-            env['PC_FAIL_ON_BUILD_TIME_QUEUE'] = '1'
+            env['PC_FAIL_ON_BUILD_TIME_QUEUE'] = str(int(guarded))
             env['PC_RAISE_ON_ERROR'] = '1'
             command = [sys.executable, str(FIXTURE)]
+            if guarded:
+                command.append('--prepare')
             if aot:
                 command.append('--aot')
-            result = subprocess.run(command, cwd=temp, env=env,
-                                    capture_output=True, text=True, timeout=120)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            if aot:
-                executable = Path(temp) / ('native.exe' if os.name == 'nt' else 'native')
-                execution = subprocess.run([str(executable)], env=env,
-                                           capture_output=True, text=True, timeout=30)
-                self.assertEqual(execution.returncode, 0,
-                                 execution.stdout + execution.stderr)
-            self.assertFalse(any(path.name.startswith('poly.')
-                                 for path in Path(temp, 'build').rglob('*.o')))
+            build = Path(temp, 'build')
+            cold_objects = None
+            cache_states = ('cold',) if guarded else ('cold', 'warm')
+            for cache_state in cache_states:
+                with self.subTest(aot=aot, guarded=guarded, cache=cache_state):
+                    result = subprocess.run(command, cwd=temp, env=env,
+                                            capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if aot:
+                        executable = Path(temp) / ('native.exe' if os.name == 'nt' else 'native')
+                        execution = subprocess.run([str(executable)], env=env,
+                                                   capture_output=True, text=True, timeout=30)
+                        self.assertEqual(execution.returncode, 0,
+                                         execution.stdout + execution.stderr)
+                    objects = {path: path.stat().st_mtime_ns for path in build.rglob('*.o')}
+                    self.assertTrue(objects)
+                    self.assertFalse(any(path.name.startswith('poly.') for path in objects))
+                    if cache_state == 'cold':
+                        cold_objects = objects
+                    else:
+                        self.assertEqual(objects, cold_objects)
 
     def test_no_preparation_is_required(self):
         self.assertEqual(automatic_dispatch(), 27)
@@ -192,10 +207,16 @@ class PolyInlineTest(unittest.TestCase):
         self.assertEqual(mixed_owned_argument(1), 27)
 
     def test_guarded_development_build(self):
-        self.run_probe()
+        self.run_probe(aot=False, guarded=True)
 
     def test_guarded_aot_build(self):
-        self.run_probe(aot=True)
+        self.run_probe(aot=True, guarded=True)
+
+    def test_on_demand_development_build_and_cache_reuse(self):
+        self.run_probe(aot=False, guarded=False)
+
+    def test_on_demand_aot_build_and_cache_reuse(self):
+        self.run_probe(aot=True, guarded=False)
 
 
 if __name__ == '__main__':

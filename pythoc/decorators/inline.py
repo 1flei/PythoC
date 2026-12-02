@@ -143,11 +143,25 @@ def _make_inline_callable(func_ast, definition_globals, *, defaults=None,
     wrapper._func_ast = func_ast
     wrapper._param_names = param_names
     wrapper._pc_call_signature = signature
+    wrapper._definition_globals = definition_globals
     wrapper._original_func = python_func
     wrapper._inline_cls_method = cls_method
     wrapper._inline_method = method
     wrapper.handle_call = handle_call_method
     return wrapper
+
+
+def _declared_inline_return_type(function):
+    """Read a declared result in its definition scope, without expanding the body."""
+    from ..builtin_entities.types import void
+    from ..type_resolver import TypeResolver
+
+    hint = inspect.signature(function).return_annotation
+    if isinstance(hint, str):
+        resolver = TypeResolver(user_globals=function._definition_globals())
+        return resolver.resolve_annotation(hint, function._func_ast.returns)
+    return void if hint is None else hint
+
 
 def register_inline_handlers(cls):
     """Helper to register all @inline(cls_method=True) or @inline(method=True) handlers on a class.

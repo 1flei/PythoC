@@ -1,32 +1,86 @@
-"""Exact-type overloading with enum dispatch expanded in the caller.
+"""Type-directed overloading with enum dispatch expanded in the caller.
 
     operation = Poly(integer_impl, floating_impl)
+    operation.append_template(make_impl)  # make_impl(T) receives a PythoC type
     operation(i32(1))   # direct native target
     operation(value)    # enum payloads select a target through ordinary match
 """
 from __future__ import annotations
 
 import ast
-from typing import Any, List
+import inspect
+import sys
+from threading import RLock
 
-from pythoc import typeof, inline, meta
+from pythoc import inline, meta
+from pythoc.context import resolve_effect_suffix
+from pythoc.decorators.inline import _declared_inline_return_type
 from pythoc.literal_protocol import get_sequence_elements
-from pythoc.source import _diagnose_expansion_at_call
+from pythoc.logger import logger
+from pythoc.session import CompileSession
+from pythoc.source import SourceLocation, _diagnose_expansion_at_call
 from pythoc.type_converter import TypeConverter
-from pythoc.type_descriptor import format_type
+from pythoc.type_descriptor import _callable_type, format_type
+from pythoc.type_id import get_type_id
+
+
+def _type_ids(types):
+    return tuple(get_type_id(t) for t in types)
+
+
+def _type_list(types):
+    return '(' + ', '.join(format_type(t) for t in types) + ')'
+
+
+class _Template:
+    def __init__(self, factory, node):
+        try:
+            self.signature = inspect.signature(factory)
+        except (TypeError, ValueError):
+            logger.error('Poly.append_template requires a callable type factory with a '
+                         'positional signature', node=node, exc_type=TypeError)
+        self.name = getattr(factory, '__name__', type(factory).__name__)
+        self.factory = factory
+        self.lock = RLock()
+
+    def select(self, arg_types, key, node):
+        try:
+            self.signature.bind(*arg_types)
+        except TypeError:
+            return None
+
+        with self.lock:
+            cache = CompileSession.current().meta_factory_cache.setdefault(self, {})
+            cache_key = (key, resolve_effect_suffix())
+            if cache_key in cache:
+                return cache[cache_key]
+
+            try:
+                target = self.factory(*arg_types)
+            except Exception as error:
+                logger.error(error, node=node, template=f'{self.name}{_type_list(arg_types)}')
+            if target is NotImplemented:
+                target = None
+            elif not getattr(target, '_is_inline', False) and _callable_type(target) is None:
+                logger.error(f'Poly template {self.name}{_type_list(arg_types)} must return '
+                             'a compiled or @inline function, or NotImplemented',
+                             node=node, exc_type=TypeError)
+            cache[cache_key] = target
+            return target
 
 
 class Poly:
-    """Polymorphism dispatcher for @compile functions.
-    
-    Supports:
-    - Static polymorphism: dispatch by argument PC types
-    - Dynamic polymorphism: if arg is Enum, inspect tag at runtime and dispatch
+    """Select an exact overload, then a type factory, then dispatch enum payloads.
+
+    Each enum payload combination follows the same overload and template rules.
+    All branches of a runtime match must declare the same result type.
     """
     
     def __init__(self, *compiled_funcs):
-        self._funcs: List[Any] = list(compiled_funcs)
-        self._signatures()
+        self._funcs = list(compiled_funcs)
+        self._templates = []
+        node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
+        self._signatures(node)
 
         @inline
         @_diagnose_expansion_at_call
@@ -38,27 +92,47 @@ class Poly:
         self.defer_linear_transfer = _call.defer_linear_transfer
 
     def append(self, compiled_func):
-        """Add an overload; the latest exact signature takes precedence."""
-        self._signature(compiled_func)
+        """Add an exact overload. The latest registration of a signature wins."""
+        node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
+        self._exact_signature(compiled_func, node)
         self._funcs.append(compiled_func)
         return self
 
-    @staticmethod
-    def _signature(function):
-        function_type = typeof(function)
-        if not hasattr(function_type, 'param_types'):
-            raise TypeError('Poly requires a compiled function with a concrete signature')
-        return tuple(function_type.param_types), function_type.return_type
+    def append_template(self, factory):
+        """Register factory(*argument_types), tried after exact overloads, newest first.
 
-    def _signatures(self):
+        Return a compiled or inline implementation, or NotImplemented to decline.
+        A factory can return a parametric specialization by calling it with just
+        its compile-time arguments, for example `lambda T: increment(T)`.
+        Factories specialize once per type tuple and effect suffix in a session.
+        An inline implementation expands in the caller. A factory that defines a
+        native function follows normal @compile timing and suffix rules.
+        """
+        node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
+        self._templates.append(_Template(factory, node))
+        return self
+
+    @staticmethod
+    def _exact_signature(function, node):
+        function_type = _callable_type(function)
+        if function_type is None:
+            logger.error('Poly.append requires a compiled function with a concrete signature',
+                         node=node, exc_type=TypeError)
+        return _type_ids(function_type.param_types), function
+
+    def _signatures(self, node):
         """Project current authoritative type objects without maintaining a second index."""
-        from pythoc.type_id import get_type_id
-        signatures = {}
-        for function in self._funcs:
-            parameters, _ = self._signature(function)
-            key = tuple(get_type_id(parameter) for parameter in parameters)
-            signatures[key] = (function, parameters)
-        return signatures
+        return dict(self._exact_signature(function, node) for function in self._funcs)
+
+    def _lookup(self, arg_types, signatures, node):
+        key = _type_ids(arg_types)
+        if key in signatures:
+            return signatures[key]
+        for template in reversed(self._templates):
+            selected = template.select(arg_types, key, node)
+            if selected is not None:
+                return selected
+        return None
 
     def _select(self, argument_pack):
         """Inspect evaluated argument references without transferring their owners."""
@@ -71,16 +145,12 @@ class Poly:
     _select.defer_linear_transfer = True
 
     def resolve(self, *arg_types):
-        """Select an existing function or construct a compile-only inline body."""
-        signatures = self._signatures()
-        arg_types = tuple(arg_types)
-        from pythoc.type_id import get_type_id
-        sig_key = tuple(get_type_id(t) for t in arg_types)
-
-        target_info = signatures.get(sig_key)
-        if target_info is not None:
-            target_func, _ = target_info
-            return target_func
+        """Select the same target as a compiled call with these argument types."""
+        node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
+        signatures = self._signatures(node)
+        target = self._lookup(arg_types, signatures, node)
+        if target is not None:
+            return target
         
         # Find all enum arguments
         enum_indices = []
@@ -93,12 +163,11 @@ class Poly:
             raise TypeError(f'Poly: no matching signature for ({parameters}) '
                             'and no Enum argument for dynamic dispatch')
         
-        return self._expand_enum(arg_types, enum_indices, signatures)
+        return self._expand_enum(arg_types, enum_indices, signatures, node)
 
-    def _expand_enum(self, arg_types, enum_indices, signatures):
+    def _expand_enum(self, arg_types, enum_indices, signatures, node):
         """Build ordinary match/call syntax for expansion in the caller's CFG."""
         import itertools
-        from pythoc.type_id import get_type_id
 
         # Step 1: Validate all combinations are covered
         enum_classes = [enum_cls for _, enum_cls in enum_indices]
@@ -126,17 +195,20 @@ class Poly:
                 _, variant_type = combo[i]
                 expected_types[enum_idx] = variant_type
             
-            sig_key = tuple(get_type_id(t) for t in expected_types)
-            target_info = signatures.get(sig_key)
+            target = self._lookup(expected_types, signatures, node)
             
-            if target_info is None:
+            if target is None:
                 variant_names = [vname for vname, _ in combo]
                 missing_combinations.append((variant_names, expected_types))
             else:
-                variant_combos.append((combo, expected_types, target_info))
-                # Inspect the selected native callable through its public PC type.
-                target_func, _ = target_info
-                return_types.append(self._signature(target_func)[1])
+                result = (_declared_inline_return_type(target)
+                          if getattr(target, '_is_inline', False) else _callable_type(target).return_type)
+                if result is inspect.Signature.empty:
+                    logger.error('Poly enum dispatch requires a return annotation on '
+                                 f'{target.__name__}{_type_list(expected_types)}',
+                                 node=node, exc_type=TypeError)
+                variant_combos.append((combo, target))
+                return_types.append(result)
         
         if missing_combinations:
             error_msg = "Poly: cannot expand dynamic dispatch - missing function overloads:\n"
@@ -162,7 +234,7 @@ class Poly:
         enum_by_index = dict(enum_indices)
         globals_dict = {}
         cases = []
-        for case_index, (combo, _, target_info) in enumerate(variant_combos):
+        for case_index, (combo, target) in enumerate(variant_combos):
             patterns = []
             arguments = []
             variant_by_index = dict(zip(enum_by_index, combo))
@@ -183,7 +255,7 @@ class Poly:
                 arguments.append(ast.Name(id=payload_name, ctx=ast.Load()))
 
             target_name = f'_target_{case_index}'
-            globals_dict[target_name] = target_info[0]
+            globals_dict[target_name] = target
             pattern = (patterns[0] if len(patterns) == 1
                        else ast.MatchSequence(patterns=patterns))
             cases.append(ast.match_case(pattern=pattern, guard=None, body=[
