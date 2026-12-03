@@ -1,11 +1,13 @@
 """Annotation evaluation and definition-scoped PythoC type binding."""
 
 import ast
+from collections import ChainMap
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import inspect
 import keyword
 import symtable
+import sys
 from types import CodeType
 from typing import Any, Optional
 
@@ -409,6 +411,47 @@ class TypeResolver:
             for constant in frame.f_code.co_consts)
 
     @staticmethod
+    def _annotation_scope(frame, local_values):
+        """Recover the lexical scope of a CPython deferred annotation callback."""
+        annotation_code = frame.f_code
+        owner_namespace = local_values.get('__classdict__')
+        # The callback's arguments do not belong to the annotation scope.
+        local_values = {
+            name: local_values[name] for name in annotation_code.co_freevars
+            if name != '__classdict__' and name in local_values
+        }
+        if owner_namespace is not None:
+            local_values = ChainMap(owner_namespace, local_values)
+
+        def declaration_scope(code):
+            # Class bodies have already returned when their decorators read
+            # annotations. Their code remains in the enclosing constants.
+            for constant in code.co_consts:
+                if constant is annotation_code:
+                    return code
+                if (isinstance(constant, CodeType)
+                        and not constant.co_flags & inspect.CO_NEWLOCALS):
+                    declaration = declaration_scope(constant)
+                    if declaration is not None:
+                        return declaration
+            return None
+
+        scope_frame = frame.f_back
+        while scope_frame is not None:
+            if scope_frame.f_globals is frame.f_globals:
+                declaration = declaration_scope(scope_frame.f_code)
+                if declaration is not None:
+                    owner = None
+                    if owner_namespace is not None:
+                        owner = declaration.co_name
+                        if declaration is scope_frame.f_code:
+                            scope_frame = scope_frame.f_back
+                    return (ChainMap(local_values, scope_frame.f_locals),
+                            scope_frame, owner, owner_namespace)
+            scope_frame = scope_frame.f_back
+        return local_values, None, None, owner_namespace
+
+    @staticmethod
     def capture_type_namespace(names=None, *, definition=None):
         """Capture names from the definition's lexical activation."""
         from .decorators.visible import AccessibleSymbols
@@ -442,18 +485,27 @@ class TypeResolver:
                 frame = frame.f_back
             if frame is None:
                 return AccessibleSymbols()
-            requested = set(frame.f_globals) | set(frame.f_locals) if names is None else set(names)
-            namespace = {name: frame.f_locals[name] if name in frame.f_locals
-                         else frame.f_globals[name] for name in requested
-                         if name in frame.f_locals or name in frame.f_globals}
+            global_values = frame.f_globals
+            local_values = frame.f_locals
             owner = None
-            if '__module__' in frame.f_locals and '__qualname__' in frame.f_locals:
-                owner = frame.f_locals['__qualname__'].rsplit('.', 1)[-1]
+            owner_namespace = None
+            scope_frame = frame
+            if sys.version_info >= (3, 14) and frame.f_code.co_name == '__annotate__':
+                local_values, scope_frame, owner, owner_namespace = (
+                    TypeResolver._annotation_scope(frame, local_values))
+            elif '__module__' in local_values and '__qualname__' in local_values:
+                owner = local_values['__qualname__'].rsplit('.', 1)[-1]
+                owner_namespace = local_values
+                scope_frame = frame.f_back
+            requested = set(global_values) | set(local_values) if names is None else set(names)
+            namespace = {name: local_values[name] if name in local_values
+                         else global_values[name] for name in requested
+                         if name in local_values or name in global_values}
+            if owner is not None:
                 namespace.pop(owner, None)
-            result = AccessibleSymbols(namespace, live_globals=frame.f_globals)
+            result = AccessibleSymbols(namespace, live_globals=global_values)
             result.type_owner_name = owner
-            result.type_owner_namespace = frame.f_locals if owner is not None else None
-            scope_frame = frame.f_back if owner is not None else frame
+            result.type_owner_namespace = owner_namespace
             if scope_frame is not None and scope_frame.f_locals is not scope_frame.f_globals:
                 from .session import CompileSession
                 scopes = CompileSession.current().type_graph.type_scopes
@@ -463,13 +515,14 @@ class TypeResolver:
                                             + scope_frame.f_code.co_cellvars
                                             + scope_frame.f_code.co_freevars)
                     scope = _TypeScope(scope_frame.f_code, local_names)
-                missing = requested.intersection(scope.local_names) - scope_frame.f_locals.keys()
+                scope_locals = scope_frame.f_locals
+                missing = requested.intersection(scope.local_names).difference(scope_locals)
                 scope.pending.update(missing - scope.declarations.keys())
                 if scope.pending:
                     scope.frame = scope_frame
                     scopes[id(scope_frame)] = scope
                 result.type_scope = scope
-                result.type_locals = {name: value for name, value in scope_frame.f_locals.items()
+                result.type_locals = {name: value for name, value in scope_locals.items()
                                       if name in requested}
             return result
         finally:

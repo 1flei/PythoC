@@ -69,8 +69,11 @@ def optimize_ir(ir_text, level):
 
 
 def _run_new(module, target_machine, level):
-    with binding.create_pipeline_tuning_options(
-            speed_level=level, size_level=config._opt_size) as tuning:
+    options = {'speed_level': level}
+    # LLVM 22 uses the optsize/minsize function attributes for size tuning.
+    if binding.llvm_version_info < (22,):
+        options['size_level'] = config._opt_size
+    with binding.create_pipeline_tuning_options(**options) as tuning:
         with binding.create_pass_builder(target_machine, tuning) as builder:
             manager = (builder.getModulePassManager() if level
                        else binding.create_new_module_pass_manager())
