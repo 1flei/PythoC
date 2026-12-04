@@ -21,6 +21,13 @@ def _fresh_move_value(value):
     )
 
     if isinstance(value, ValueRef):
+        if value.is_python_value():
+            from .python_type import PythonType
+
+            payload = _fresh_move_value(value.get_python_value())
+            return value.clone(value=payload,
+                               type_hint=PythonType.wrap(payload, is_constant=True),
+                               var_name=None, linear_path=None, linear_owner_id=None)
         return value.clone(var_name=None, linear_path=None, linear_owner_id=None)
 
     if is_sequence_carrier(value):
@@ -85,17 +92,7 @@ class move(BuiltinFunction):
         if len(args) != 1:
             logger.error("move() takes exactly 1 argument", node=node, exc_type=TypeError)
         
-        arg_value = args[0]
-        
         # Return a NEW ValueRef without var_name tracking
         # This ensures the assignment treats it as a fresh value, not a variable reference
         # The ownership has already been transferred from the source by visit_Call
-        
-        fresh_value = _fresh_move_value(arg_value.value)
-        if arg_value.is_python_value():
-            from .python_type import PythonType
-            return arg_value.clone(value=fresh_value,
-                                   type_hint=PythonType.wrap(fresh_value, is_constant=True),
-                                   var_name=None, linear_path=None, linear_owner_id=None)
-        return arg_value.clone(value=fresh_value, var_name=None, linear_path=None,
-                               linear_owner_id=None)
+        return _fresh_move_value(args[0])

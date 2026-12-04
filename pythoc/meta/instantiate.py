@@ -797,6 +797,7 @@ def _compile_closure_fn_pipeline(
         has_kwargs=call_signature['has_kwargs'],
         positional_only=call_signature['positional_only'],
         keyword_only=call_signature['keyword_only'],
+        value_collectors=call_signature['value_collectors'],
         defaults=python_defaults,
         default_resolvers={
             **call_signature.get('default_resolvers', {}),

@@ -23,26 +23,6 @@ _loaded_extensions = []
 _manifest_modules: Dict[str, Any] = {}
 
 
-class _RuntimeAnchor:
-    """Compile descriptor used while the callable runtime is itself compiling.
-
-    The runtime object file does not need a Python vectorcall endpoint.
-    """
-
-    def is_fast_bound(self):
-        return False
-
-
-def _runtime_anchor(func):
-    anchor = _RuntimeAnchor()
-    name = getattr(func, '__name__', 'fn')
-    anchor.__name__ = name
-    anchor.__qualname__ = getattr(func, '__qualname__', name)
-    anchor.__module__ = getattr(func, '__module__', None)
-    anchor.__doc__ = getattr(func, '__doc__', None)
-    return anchor
-
-
 def ensure_callable_extension():
     """Import the PythoCCallable extension, building it locally when needed."""
     global _extension_module
@@ -140,7 +120,7 @@ class _DeferredCallable:
 def create_compiled_callable(func):
     """Return a vectorcall callable that preserves compile-time metadata."""
     if _building_runtime:
-        return _runtime_anchor(func)
+        return _DeferredCallable(func)
     extension = _cached_extension()
     if extension is None:
         return _DeferredCallable(func)
@@ -390,21 +370,6 @@ def _runtime_stamp() -> str:
     return digest.hexdigest()
 
 
-def _runtime_object(source_file: str) -> str:
-    from .build.output_manager import get_output_manager
-
-    real = os.path.realpath(source_file)
-    for group in get_output_manager()._all_groups.values():
-        recorded = group.get('source_file') or ''
-        if recorded and os.path.realpath(recorded) == real:
-            obj = group.get('obj_file')
-            if obj and os.path.isfile(obj):
-                return obj
-    raise RuntimeError(
-        'PythoC callable runtime did not produce an object file'
-    )
-
-
 def _extension_output() -> str:
     """Per-interpreter extension. Built on first use, never shipped."""
     suffix = sysconfig.get_config_var('EXT_SUFFIX') or '.so'
@@ -451,24 +416,17 @@ def _build_callable_extension() -> bool:
     _building_runtime = True
     try:
         from . import callable_type
-        from .build.output_manager import (
-            flush_all_pending_outputs,
-            get_output_manager,
-        )
-        from .artifact import ArtifactRole
+        from .build.output_manager import get_output_manager
         from .logger import logger
 
-        manager = get_output_manager()
-        runtime_source = os.path.realpath(callable_type.__file__)
-        for group_key, group in manager.get_all_groups().items():
-            if os.path.realpath(group.get('source_file') or '') == runtime_source:
-                manager.set_group_artifact_role(
-                    group_key,
-                    ArtifactRole.PYTHON_RUNTIME,
-                )
         logger.debug('callable runtime layout: {}'.format(callable_type.LAYOUT))
-        flush_all_pending_outputs()
-        obj = _runtime_object(callable_type.__file__)
+        # The bridge is one self-contained group with CPython externs.
+        binding = callable_type.PyInit__callable._binding
+        with binding.session:
+            manager = get_output_manager()
+            group = manager.get_all_groups()[binding.group_key]
+            manager._flush_group_object(binding.group_key, group)
+        obj = group['obj_file']
         if os.path.isfile(output):
             os.remove(output)
         from .python_adapter import _python_libraries

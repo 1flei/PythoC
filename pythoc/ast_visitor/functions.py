@@ -61,11 +61,14 @@ class _ClosureWrapper:
 
     def handle_call(self, visitor, func_ref, args, call_node):
         """Execute closure inline, or hand it to the yield-inline path."""
-        from ..call_normalization import NormalizedCallArgs, bind_call_args
+        from ..call_normalization import NormalizedCallArgs
 
         if not isinstance(args, NormalizedCallArgs):
-            args = bind_call_args(
-                self._pc_call_signature, args, {}, call_node, visitor=visitor)
+            from .._inline.arguments import bind_inline_call_args
+            args = bind_inline_call_args(
+                visitor, self._pc_call_signature, args, getattr(args, 'keywords', {}),
+                call_node,
+            )
         if self._has_yield:
             from ..builtin_entities.python_type import PythonType
             result = wrap_value(self, kind='python', type_hint=PythonType(self))

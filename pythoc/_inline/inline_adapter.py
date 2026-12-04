@@ -138,7 +138,7 @@ class InlineAdapter:
 
         # Void callee -- return a void ValueRef.
         from ..builtin_entities import void
-        return wrap_value(None, kind='python', type_hint=void)
+        return wrap_value(None, kind='python', type_hint=void, source_node=call_site)
 
     # Convenience alias: code in the closure path historically calls
     # ``adapter.execute_closure``. Keep one public name so we don't force

@@ -96,17 +96,16 @@ def inline(func=None, *, cls_method=False, method=False):
 def _make_inline_callable(func_ast, definition_globals, *, defaults=None,
                           python_func=None, cls_method=False, method=False):
     """Bind Python and generated inline bodies through one call/expansion path."""
-    from ..call_normalization import (
-        NormalizedCallArgs, bind_call_args, lower_inline_signature,
-    )
+    from ..call_normalization import NormalizedCallArgs, lower_inline_signature
 
     func_ast, signature = lower_inline_signature(func_ast, defaults or {})
     param_names = signature['param_names']
 
     def create_handler(visitor, args, node):
         if not isinstance(args, NormalizedCallArgs):
-            args = bind_call_args(
-                signature, args, getattr(args, 'keywords', {}), node, visitor=visitor)
+            from .._inline.arguments import bind_inline_call_args
+            args = bind_inline_call_args(
+                visitor, signature, args, getattr(args, 'keywords', {}), node)
         from .._inline import InlineAdapter
         adapter = InlineAdapter(
             visitor, dict(zip(param_names, args)), func_globals=definition_globals())

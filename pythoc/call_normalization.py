@@ -235,6 +235,9 @@ def normalize_call_args(func_ref, args, node, *, visitor=None):
                                  node=node, exc_type=TypeError)
         return args
 
+    if signature.get('value_collectors'):
+        from ._inline.arguments import bind_inline_call_args
+        return bind_inline_call_args(visitor, signature, args, args.keywords, node)
     return bind_call_args(signature, args, args.keywords, node, visitor=visitor)
 
 
@@ -453,6 +456,7 @@ def _build_sig(
     keyword_only=(),
     defaults=None,
     default_resolvers=None,
+    value_collectors=(),
 ) -> Dict[str, Any]:
     """Build signature metadata dict for AST keyword binding."""
     fixed_count = len(param_names)
@@ -473,6 +477,7 @@ def _build_sig(
         'keyword_only': tuple(keyword_only),
         'defaults': dict(defaults or {}),
         'default_resolvers': dict(default_resolvers or {}),
+        'value_collectors': tuple(value_collectors),
     }
 
 
@@ -512,6 +517,9 @@ def lower_inline_signature(func_ast, defaults):
     arguments = lowered.args
     collectors = [arg for arg in (arguments.vararg, arguments.kwarg)
                   if arg is not None]
+    signature['value_collectors'] = tuple(
+        arg.arg for arg in collectors if arg.annotation is None
+    )
     arguments.args = (arguments.posonlyargs + arguments.args
                       + arguments.kwonlyargs + collectors)
     arguments.posonlyargs = []

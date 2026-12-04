@@ -203,7 +203,7 @@ class func(BuiltinType):
             native_abi=cls._native_abi,
         )
         # Wrap result with return type hint (tracking happens in visit_expression)
-        return wrap_value(result, kind="value", type_hint=cls.return_type)
+        return wrap_value(result, kind="value", type_hint=cls.return_type, source_node=node)
 
     @staticmethod
     def _promote_vararg(visitor, arg, node):

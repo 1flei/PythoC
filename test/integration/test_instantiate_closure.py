@@ -656,7 +656,24 @@ def runtime_default_state_instances(seed: i32) -> i32:
     return api.call(ptr(first)) * 100 + api.call(ptr(second))
 
 
+@compile
+def materialized_untyped_collectors() -> i32:
+    def update(*values, **named):
+        ptr(values[0])[0] = 8
+        named['items'][0] = values[0]
+
+    counter: i32 = 1
+    items: array[i32, 1] = (2,)
+    api = instantiate(update)
+    state = api.init()
+    api.call(ptr(state), counter, items=items)
+    return counter * 10 + items[0]
+
+
 class TestClosureCallSignature(unittest.TestCase):
+    def test_materialized_untyped_collectors_keep_parameter_binding(self):
+        self.assertEqual(materialized_untyped_collectors(), 18)
+
     def test_keyword_only_parameter_rejects_positional_arguments(self):
         with CompileSession(), patch.object(logger, 'raise_on_error', True):
             @compile(suffix='materialized_keyword_only_rejection')

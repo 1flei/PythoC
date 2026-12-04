@@ -1137,9 +1137,11 @@ class OutputManager:
     def _commit_group_object_task_result(self, task_result):
         """Scheduler-thread commit phase for a group-object task."""
         result = task_result.value
-        if not isinstance(result, _GroupObjectTaskResult):
-            return self._plan_pending_group_tasks()
+        if isinstance(result, _GroupObjectTaskResult):
+            self._commit_group_object_result(result)
+        return self._plan_pending_group_tasks()
 
+    def _commit_group_object_result(self, result):
         group_key = result.group_key
         group = result.group
         with self._state_lock:
@@ -1152,8 +1154,6 @@ class OutputManager:
                     existing = set(group.get('compiled_symbols', set()))
                     group['compiled_symbols'] = existing | result.compiled_symbols
                 self._commit_compiled_group(group_key, group)
-
-        return self._plan_pending_group_tasks()
 
     # ------------------------------------------------------------------
     # Phase-split build (Scheme A): codegen (serial) + compile (parallel)
@@ -1298,11 +1298,10 @@ class OutputManager:
         return plan_codegen_tasks(self, [first])
 
     def _flush_group_object(self, group_key, group):
-        """Compile and commit one group immediately (legacy helper)."""
-        task_result = type('_ImmediateTaskResult', (), {})()
-        task_result.value = self._build_group_object_task(group_key, group)
-        self._commit_group_object_task_result(task_result)
-        return task_result.value.status
+        """Compile one group without draining the session's pending work."""
+        result = self._build_group_object_task(group_key, group)
+        self._commit_group_object_result(result)
+        return result.status
 
     def _take_pending_groups(self):
         """Atomically take the current pending group batch for scheduling."""
