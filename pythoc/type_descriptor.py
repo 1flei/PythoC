@@ -722,15 +722,17 @@ def can_zero_initialize(target, _active=None):
     return False
 
 
-def _callable_type(literal):
+def _callable_type(literal, node=None, *, native_only=False):
+    """Read a wrapper signature without introducing a symbol."""
     if getattr(literal, '_is_compiled', False):
         if getattr(literal, '_is_parametric', False):
             return None
         info = getattr(literal, '_func_info', None)
-        return getattr(info, 'callable_pc_type', None)
-    if getattr(literal, '_is_extern', False):
+        if info is not None and (not native_only or info.native_abi is not None):
+            return info.callable_pc_type
+    if getattr(literal, '_is_extern', False) and (not native_only or literal.native_abi is not None):
         from .callable_lowering import extern_callable_type
-        actual, _, _ = extern_callable_type(literal)
+        actual, _, _ = extern_callable_type(literal, node)
         return actual
     return None
 

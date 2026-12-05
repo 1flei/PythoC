@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from pythoc import compile, extern, func, i32, i64, param, ptr, struct, void
+from pythoc import array, compile, defer, extern, func, i32, i64, param, ptr, struct, void
 from pythoc.artifact import LinkPlan
 from pythoc.artifact.native_abi import NativeABI
 from pythoc.type_id import get_type_id
@@ -45,6 +45,101 @@ def call_pair(callback: PairFunction, left: i64, right: i64) -> i32:
     return i32(direct[0] == indirect[0] and direct[1] == indirect[1])
 
 
+Words = array[i32, 2]
+WideWords = array[i32, 20]
+ArrayABI = NativeABI()
+ScoreCallback = ArrayABI(func[Words, i32, i32])
+
+
+@compile(native_abi=ArrayABI)
+def native_word_score(words: Words, extra: i32) -> i32:
+    return 10 * words[0] + words[1] + extra
+
+
+@extern(lib='', name='native_word_score', native_abi=ArrayABI)
+def external_word_score(words: Words, extra: i32) -> i32:
+    pass
+
+
+@compile
+def set_word(words: ptr[i32]) -> i32:
+    words[0] = 8
+    return 3
+
+
+@compile(native_abi=ArrayABI)
+def return_words(words: Words) -> Words:
+    defer(set_word, words)
+    return words
+
+
+@compile
+def forward_words_direct() -> i32:
+    words: Words = (1, 2)
+    return native_word_score(words, set_word(words))
+
+
+@compile
+def forward_words_extern() -> i32:
+    words: Words = (1, 2)
+    return external_word_score(words=words, extra=set_word(words))
+
+
+@compile
+def forward_words_callback(callback: ScoreCallback) -> i32:
+    words: Words = (1, 2)
+    return callback(*(words,), set_word(words))
+
+
+@compile
+def forward_words_indirect() -> i32:
+    return forward_words_callback(native_word_score)
+
+
+@compile
+def call_with_returned_words() -> i32:
+    words: Words = (1, 2)
+    return native_word_score(return_words(words), 3)
+
+
+@compile
+def forward_selected_words(choice: i32) -> i32:
+    left: Words = (1, 2)
+    right: Words = (3, 4)
+    both_places = native_word_score(left if choice else right, 0)
+    mixed = native_word_score(left if choice else return_words(right), 0)
+    set_word(left if choice else right)
+    return 1000 * both_places + 10 * mixed + left[0]
+
+
+@compile(native_abi=ArrayABI)
+def record_word_score(words: Words, extra: i32, result: ptr[i32]) -> void:
+    result[0] = native_word_score(words, extra)
+
+
+@compile
+def defer_with_words() -> i32:
+    result: i32 = 0
+    words: Words = (1, 2)
+    if True:
+        defer(record_word_score, words, set_word(words), ptr(result))
+        words[0] = 9
+    return result
+
+
+@compile(native_abi=ArrayABI)
+def native_wide_score(words: WideWords) -> i32:
+    return words[0] + words[19]
+
+
+@compile
+def forward_wide_words() -> i32:
+    words: WideWords = 0
+    words[0] = 4
+    words[19] = 5
+    return native_wide_score(words)
+
+
 class TestNativeABI(unittest.TestCase):
     def test_signature_identity_includes_abi(self):
         carriers = func[ptr[Pair], ptr[Pair], void]
@@ -55,6 +150,24 @@ class TestNativeABI(unittest.TestCase):
         specialized = specialize_pair._factory_func(Pair)
         self.assertIs(specialized._func_info.native_abi, MS_PAIR)
         self.assertIs(specialized._func_info.callable_pc_type._native_abi, MS_PAIR)
+
+    def test_array_arguments_are_read_at_their_evaluation_point(self):
+        self.assertEqual(forward_words_direct(), 15)
+        self.assertEqual(forward_words_extern(), 15)
+        self.assertEqual(forward_words_indirect(), 15)
+
+    def test_array_result_is_read_before_defers(self):
+        self.assertEqual(call_with_returned_words(), 15)
+
+    def test_array_carrier_accepts_conditional_results(self):
+        self.assertEqual(forward_selected_words(1), 12128)
+        self.assertEqual(forward_selected_words(0), 34341)
+
+    def test_defer_captures_array_arguments_at_registration(self):
+        self.assertEqual(defer_with_words(), 15)
+
+    def test_large_array_uses_the_explicit_value_carrier(self):
+        self.assertEqual(forward_wide_words(), 9)
 
     @unittest.skipUnless(sys.platform.startswith('linux') and platform.machine() == 'x86_64'
                          and shutil.which('cc'), 'requires C with x86-64 ms_abi')

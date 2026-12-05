@@ -17,6 +17,7 @@ import ast
 import threading
 
 if TYPE_CHECKING:
+    from .artifact.native_abi import NativeABI
     from .builtin_entities import BuiltinType
     from .backend import AbstractBackend
 
@@ -126,6 +127,7 @@ class ActiveCompileFrame:
     current_function: Optional[ir.Function] = None
     function_name: Optional[str] = None
     return_type_hint: Optional[Any] = None
+    native_abi: NativeABI | None = None
     param_type_hints: Dict[str, Any] = field(default_factory=dict)
     sret_info: Optional[dict] = None
     param_coercion_info: Dict[int, Any] = field(default_factory=dict)

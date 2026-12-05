@@ -122,7 +122,7 @@ class func(BuiltinType):
         Returns:
             ValueRef with call result
         """
-        from ..valueref import ensure_ir, wrap_value
+        from ..valueref import ensure_ir, read_value_carrier, wrap_value
 
         # Get the function pointer from func_ref
         # func_ref comes from visit_Name which already loads the alloca,
@@ -166,6 +166,8 @@ class func(BuiltinType):
         # Type conversion for fixed arguments
         converted_args = []
         for arg, target_pc_type in zip(args, cls.param_types):
+            if cls._native_abi is not None:
+                arg = read_value_carrier(arg, visitor.builder, target_pc_type)
             converted = visitor.implicit_coercer.coerce(arg, target_pc_type, node)
             converted_args.append(ensure_ir(converted))
 

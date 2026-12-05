@@ -249,6 +249,11 @@ class ValueRef:
         """Check whether this value has addressable backend storage."""
         return self._kind == "address" or self._address is not None
 
+    def is_place_only(self) -> bool:
+        """Whether this reference carries an address without a loaded value."""
+        place = self.get_place()
+        return place is not None and self.value is place
+
     def has_storage(self) -> bool:
         """Check for non-addressable storage such as a bit field."""
         return self._storage is not None
@@ -628,25 +633,32 @@ def wrap_value(value: Union[ir.Value, AnyType],
     )
 
 
-def read_rvalue(value_ref, builder, *, name=None):
-    """Materialize a place once; arrays retain their address for decay."""
+def read_rvalue(value_ref, builder, *, name=None, load_array=False):
+    """Materialize a place once, retaining array addresses by default."""
     from .type_converter import get_base_type
     from .ir_helpers import safe_load
     if value_ref.has_storage():
         return wrap_value(value_ref.get_ir_value(), kind='value',
                           type_hint=value_ref.type_hint,
                           source_node=value_ref.source_node)
-    if value_ref.is_python_value() or not value_ref.has_place():
-        return value_ref
-    place = value_ref.require_place()
-    if value_ref.value is not place:
+    if value_ref.is_python_value() or not value_ref.is_place_only():
         return value_ref
     base_type = get_base_type(value_ref.type_hint)
-    if getattr(base_type, 'dimensions', None) is not None:
+    if not load_array and getattr(base_type, 'dimensions', None) is not None:
         return value_ref
+    place = value_ref.require_place()
     loaded = safe_load(builder, ensure_ir(place), value_ref.type_hint,
                        name=name or value_ref.var_name or '')
     return wrap_value(loaded, kind='address', type_hint=value_ref.type_hint,
                       address=place, source_node=value_ref.source_node,
                       var_name=value_ref.var_name, linear_path=value_ref.linear_path,
                       linear_owner_id=value_ref.linear_owner_id)
+
+
+def read_value_carrier(value_ref, builder, carrier_type):
+    """Read a by-value array when the destination requires an array value."""
+    from .type_converter import get_base_type
+
+    if getattr(get_base_type(carrier_type), 'dimensions', None) is not None:
+        return read_rvalue(value_ref, builder, load_array=True)
+    return value_ref

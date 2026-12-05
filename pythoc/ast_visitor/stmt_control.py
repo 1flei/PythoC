@@ -4,7 +4,7 @@ Control flow statement visitor mixin (return, break, continue)
 
 import ast
 from .._pc_intrinsics import _get_bound_value
-from ..valueref import ensure_ir, ValueRef
+from ..valueref import ensure_ir, read_value_carrier, ValueRef
 from ..logger import logger
 from ..scope_manager import ScopeType
 
@@ -72,6 +72,8 @@ class ControlFlowMixin:
                 
                 # convert to expected_pc_type is specified
                 if expected_pc_type is not None:
+                    if self.func_state.native_abi is not None:
+                        value = read_value_carrier(value, self.builder, expected_pc_type)
                     value = self.implicit_coercer.coerce(value, expected_pc_type, node)
             
             # Execute all deferred calls after return value is evaluated (Zig/Go semantics)

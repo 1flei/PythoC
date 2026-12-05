@@ -20,16 +20,18 @@ from ..llvm_extensions import fold_instruction
 from ..valueref import ensure_ir, get_type, wrap_value
 
 
-def merge_values(builder, incoming, pc_type):
-    """Merge incoming rvalues in the current block and retain their PC type."""
+def merge_values(builder, incoming, pc_type, *, as_place=False):
+    """Merge incoming values or places and retain their PC type."""
     first, _ = incoming[0]
     if len(incoming) == 1:
-        return wrap_value(ensure_ir(first), kind="value", type_hint=pc_type)
-
-    phi = builder.phi(get_type(first))
-    for value, predecessor in incoming:
-        phi.add_incoming(ensure_ir(value), predecessor)
-    return wrap_value(phi, kind="value", type_hint=pc_type)
+        merged = ensure_ir(first)
+    else:
+        merged = builder.phi(get_type(first))
+        for value, predecessor in incoming:
+            merged.add_incoming(ensure_ir(value), predecessor)
+    if as_place:
+        return wrap_value(merged, kind="address", type_hint=pc_type, address=merged)
+    return wrap_value(merged, kind="value", type_hint=pc_type)
 
 
 class VReg:
@@ -454,7 +456,8 @@ def aggregate_storage_values(blocks, can_keep_in_storage, *, indirect_return):
                 operands = operands[1:]
             elif inst.op == 'ret' and indirect_return:
                 operands = ()
-            elif inst.op == 'call' and inst.kwargs.get('arg_type_hints'):
+            elif (inst.op == 'call' and inst.kwargs.get('arg_type_hints')
+                  and inst.kwargs.get('native_abi') is None):
                 typed = len(inst.kwargs['arg_type_hints'])
                 operands = (operands[0], *operands[1][typed:], *operands[2:])
             discard_uses(operands)

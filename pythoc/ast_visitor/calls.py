@@ -5,6 +5,7 @@ Calls mixin for LLVMIRVisitor
 import ast
 
 from ..logger import logger
+from ..valueref import read_value_carrier
 
 
 class CallsMixin:
@@ -21,25 +22,38 @@ class CallsMixin:
 
     def _visit_call_with_target(self, node, target):
         """Evaluate arguments once, reusing an already resolved callee."""
+        from ..builtin_entities.defer import defer
         from ..call_normalization import (
-            CallArguments, normalize_call_args, prepare_call_target,
+            CallArguments, native_fixed_parameters, normalize_call_args, prepare_call_target,
         )
         func_ref, positional_args = prepare_call_target(target)
+        native_parameters = native_fixed_parameters(func_ref, node)
+        # The first argument of defer determines the signature of the captured call.
+        deferred = func_ref.is_python_value() and func_ref.get_python_value() is defer
+        argument_offset = int(deferred)
 
         evaluate_argument = getattr(
             func_ref.type_hint, "evaluate_call_argument", None
         )
         for arg in node.args:
             if isinstance(arg, ast.Starred):
-                expanded_args = self._expand_starred_struct(arg.value)
-                positional_args.extend(expanded_args)
+                values = self._expand_starred_struct(arg.value)
             else:
                 value = (evaluate_argument(self, arg)
                          if evaluate_argument is not None
                          else self.visit_rvalue_expression(arg))
+                values = (value,)
+            for value in values:
+                index = len(positional_args) - argument_offset
+                if index < 0:
+                    native_parameters = native_fixed_parameters(value, node)
+                elif index < len(native_parameters):
+                    _, carrier_type = native_parameters[index]
+                    value = read_value_carrier(value, self.builder, carrier_type)
                 positional_args.append(value)
 
         keywords = {}
+        native_keywords = {} if deferred else dict(native_parameters)
         for keyword in node.keywords:
             if keyword.arg is None:
                 logger.error('**kwargs splat in calls is not supported',
@@ -47,7 +61,10 @@ class CallsMixin:
             if keyword.arg in keywords:
                 logger.error(f"duplicate keyword argument: '{keyword.arg}'",
                              node=node, exc_type=TypeError)
-            keywords[keyword.arg] = self.visit_rvalue_expression(keyword.value)
+            value = self.visit_rvalue_expression(keyword.value)
+            if keyword.arg in native_keywords:
+                value = read_value_carrier(value, self.builder, native_keywords[keyword.arg])
+            keywords[keyword.arg] = value
         args = normalize_call_args(
             func_ref, CallArguments(positional_args, keywords), node, visitor=self)
 

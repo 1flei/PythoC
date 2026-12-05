@@ -219,6 +219,19 @@ def prepare_call_target(func_ref):
     return func_ref, []
 
 
+def native_fixed_parameters(func_ref, node):
+    """Read named physical parameters before evaluating argument expressions."""
+    if func_ref.is_python_value():
+        from .type_descriptor import _callable_type
+        signature = _callable_type(func_ref.get_python_value(), node, native_only=True)
+    else:
+        signature = func_ref.get_pc_type()
+    if getattr(signature, '_native_abi', None) is None:
+        return ()
+    fixed_count = len(signature.param_types) - signature.has_varargs - signature.has_kwargs
+    return tuple(zip(signature._get_parameter_names(), signature.param_types[:fixed_count]))
+
+
 def normalize_call_args(func_ref, args, node, *, visitor=None):
     """Bind values without evaluating or inspecting argument expressions."""
     signature = _get_callee_signature(func_ref)

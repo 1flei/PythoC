@@ -287,13 +287,14 @@ class LLVMCompiler:
         from .builder import LLVMBuilder
         temp_builder = LLVMBuilder()
         func_info = getattr(getattr(func_state, 'wrapper', None), '_func_info', None)
+        native_abi = func_info.native_abi if func_info is not None else None
         func_wrapper = temp_builder.declare_function(
             self.module, ast_node.name,
             [resolved_decl.param_type_hints[name] for name in resolved_decl.param_names],
             resolved_decl.return_type_hint,
             var_arg=resolved_decl.has_llvm_varargs,
             existing_func=existing_func,
-            native_abi=func_info.native_abi if func_info is not None else None,
+            native_abi=native_abi,
         )
         logger.debug(f"After declare_function: ir_function.args types={[a.type for a in func_wrapper.ir_function.args]}")
         logger.debug(f"param_coercion_info={func_wrapper.param_coercion_info}")
@@ -364,6 +365,7 @@ class LLVMCompiler:
             current_function=llvm_function,
             function_name=ast_node.name,
             return_type_hint=resolved_decl.return_type_hint,
+            native_abi=native_abi,
             param_type_hints=normal_param_hints,
             sret_info=sret_info,
             param_coercion_info=func_wrapper.param_coercion_info or {},

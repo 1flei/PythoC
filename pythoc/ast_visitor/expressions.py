@@ -6,7 +6,7 @@ import ast
 import operator
 from typing import Optional
 from llvmlite import ir
-from ..valueref import ValueRef, ensure_ir, wrap_value, get_type
+from ..valueref import ValueRef, ensure_ir, wrap_value, get_type, read_value_carrier
 from ..builtin_entities import (
     i8, i16, i32, i64,
     u8, u16, u32, u64,
@@ -210,10 +210,14 @@ class ExpressionsMixin:
                 node=node, exc_type=TypeError,
             )
 
+        read_places = then_val.is_place_only() != else_val.is_place_only()
+
         def _coerce_branch(val, block):
             self.builder.position_at_end(block)
             if self._is_linear_type(result_type):
                 self._transfer_linear_ownership(val, reason='conditional result', node=node)
+            if read_places:
+                val = read_value_carrier(val, self.builder, result_type)
             return self.implicit_coercer.coerce(val, result_type, node)
 
         then_val = _coerce_branch(then_val, then_block)
@@ -226,7 +230,7 @@ class ExpressionsMixin:
 
         self.builder.position_at_end(merge_block)
         incoming = ((then_val, then_block), (else_val, else_block))
-        return merge_values(self.builder, incoming, result_type)
+        return merge_values(self.builder, incoming, result_type, as_place=then_val.is_place_only())
 
     def visit_List(self, node: ast.List):
         """Handle list expressions as pc_list literal carriers."""

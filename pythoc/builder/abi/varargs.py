@@ -438,6 +438,9 @@ class AArch64DarwinVAArgLowering(VAArgLowering):
 # =========================================================================
 
 class AArch32VAArgLowering(VAArgLowering):
+    def __init__(self, triple):
+        self.triple = triple
+
     def emit_va_start(self, builder):
         slot = builder.alloca(_i8ptr, name='va_list')
         address = builder.bitcast(slot, _i8ptr)
@@ -448,7 +451,7 @@ class AArch32VAArgLowering(VAArgLowering):
         target_type = pc_type.get_llvm_type(builder.module.context)
         from ...target_layout import align_up, get_target_layout
 
-        layout = get_target_layout().primitive(target_type)
+        layout = get_target_layout(self.triple).primitive(target_type)
         alignment = min(8, max(4, layout.alignment))
         address = builder.bitcast(va_list_ptr, ir.PointerType(_i8ptr))
         current = builder.load(address, name='argp.cur')
@@ -496,7 +499,7 @@ def get_va_arg_lowering(triple: str | None = None) -> VAArgLowering:
         return AArch64AAPCSVAArgLowering()
 
     if _uses_aapcs32(triple):
-        return AArch32VAArgLowering()
+        return AArch32VAArgLowering(triple)
 
     # x86_64 SysV (Linux, macOS, FreeBSD, ...)
     return X86_64SysVVAArgLowering()
