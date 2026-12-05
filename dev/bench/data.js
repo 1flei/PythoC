@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795963672872,
+  "lastUpdate": 1796449365498,
   "repoUrl": "https://github.com/1flei/PythoC",
   "entries": {
     "PythoC Performance": [
@@ -3865,6 +3865,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "compile_speed",
             "value": 3.716,
+            "unit": "seconds/test"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "committer": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "distinct": true,
+          "id": "0c68300588324bcb40e9dce95cc7d5b6ce43d9e5",
+          "message": "Fix native abi passing for some cases",
+          "timestamp": "2026-12-05T13:10:10+08:00",
+          "tree_id": "2723cd24737656477d3a64938ee6e331fbc20dea",
+          "url": "https://github.com/1flei/PythoC/commit/0c68300588324bcb40e9dce95cc7d5b6ce43d9e5"
+        },
+        "date": 1796449364883,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "binary_tree",
+            "value": 1.2,
+            "unit": "PC/C ratio"
+          },
+          {
+            "name": "nsieve",
+            "value": 1.04,
+            "unit": "PC/C ratio"
+          },
+          {
+            "name": "compile_speed",
+            "value": 3.985,
             "unit": "seconds/test"
           }
         ]
