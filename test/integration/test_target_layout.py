@@ -196,20 +196,23 @@ with CompileSession(), config.override(
         callback = external
         return callback(value + i32(sizeof(ptr[i32])))
 
-    LinkPlan.from_compiled_symbols([entry])
+    print(LinkPlan.from_compiled_symbols([entry]).obj_files[0])
 ''')
             repository = str(Path(__file__).resolve().parents[2])
             environment = os.environ.copy()
             environment['PYTHONPATH'] = os.pathsep.join(filter(
                 None, (repository, environment.get('PYTHONPATH'))))
-            subprocess.run([sys.executable, source, 'explicit'], cwd=directory,
-                           env=environment, check=True, capture_output=True, text=True)
-            ir_path = directory / 'build' / 'payload.ll'
+            process = subprocess.run(
+                [sys.executable, source, 'explicit'], cwd=directory, env=environment,
+                check=True, capture_output=True, text=True,
+            )
+            obj_path = directory / process.stdout.strip()
+            ir_path = obj_path.with_suffix('.ll')
             llvm_ir = ir_path.read_text()
             self.assertIn('riscv64-none-unknown-elf', llvm_ir)
             self.assertIn('call i32 @external', llvm_ir)
             self.assertRegex(llvm_ir, r'add i32 .*?, 8')
-            elf_header = ir_path.with_suffix('.o').read_bytes()[:20]
+            elf_header = obj_path.read_bytes()[:20]
             self.assertEqual(elf_header[:5], b'\x7fELF\x02')
             self.assertEqual(int.from_bytes(elf_header[18:20], 'little'), 243)
 

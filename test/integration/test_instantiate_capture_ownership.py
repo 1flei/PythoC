@@ -1,5 +1,11 @@
 """Instantiated captures preserve Python constants and move linear state."""
 
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from pythoc import compile, consume, i32, linear, ptr, struct, void
@@ -61,6 +67,19 @@ def transfer_capture() -> i32:
     return 42
 
 
+@compile
+def instantiate_twice() -> i32:
+    captured: i32 = 40
+
+    def work(value: i32) -> i32:
+        return captured + value
+
+    first = instantiate(work)
+    second = instantiate(work)
+    state = first.init()
+    return second.call(ptr(state), 2)
+
+
 @expect_error(['consumed'], suffix='capture_source_reuse')
 def error_source_reuse():
     @compile(suffix='capture_source_reuse')
@@ -93,6 +112,30 @@ def error_init_twice():
 
 
 class InstantiateCaptureTest(DeferredTestCase):
+    def test_generated_artifact_identity_survives_a_new_process(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            source = directory / 'probe.py'
+            source.write_text('''\
+import json
+from pythoc.artifact import LinkPlan
+from test.integration.test_instantiate_capture_ownership import type_capture
+
+print(json.dumps(sorted(LinkPlan.from_compiled_symbols([type_capture]).obj_files)))
+''')
+            repository = Path(__file__).resolve().parents[2]
+            plans = []
+            for seed in ('19', '23'):
+                workdir = directory / seed
+                workdir.mkdir()
+                environment = dict(os.environ, PYTHONPATH=str(repository), PYTHONHASHSEED=seed)
+                result = subprocess.check_output(
+                    [sys.executable, str(source)], cwd=workdir, env=environment, text=True,
+                )
+                plans.append(json.loads(result))
+            self.assertGreater(len(plans[0]), 1)
+            self.assertEqual(plans[0], plans[1])
+
     def test_none_capture(self):
         self.assertEqual(none_capture(), 42)
 
@@ -104,6 +147,9 @@ class InstantiateCaptureTest(DeferredTestCase):
 
     def test_init_moves_linear_capture_into_state(self):
         self.assertEqual(transfer_capture(), 42)
+
+    def test_repeated_instantiation_shares_the_state_type(self):
+        self.assertEqual(instantiate_twice(), 42)
 
     def test_source_cannot_be_reused_after_init(self):
         passed, message = error_source_reuse()

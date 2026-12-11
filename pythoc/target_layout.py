@@ -436,7 +436,8 @@ def _get_target_machine(triple, cpu, features):
     if triple != default_target_triple():
         _initialize_foreign_targets()
     target = binding.Target.from_triple(triple)
-    return target.create_target_machine(cpu=cpu, features=features)
+    # llvmlite's JIT code model rewrites Windows targets to ELF.
+    return target.create_target_machine(cpu=cpu, features=features, codemodel='default')
 
 
 @lru_cache(maxsize=1)

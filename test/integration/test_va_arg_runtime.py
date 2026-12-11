@@ -127,6 +127,8 @@ def va_read_f32_promoted(dummy: i32, *args) -> f32:
 
 
 StructPairI64 = struct[i64, i64]
+StructPairF64 = struct[f64, f64]
+StructTripleI64 = struct[i64, i64, i64]
 
 
 @compile(suffix="va_read_extra")
@@ -137,6 +139,16 @@ def va_read_struct_pair(dummy: i32, *args) -> i64:
     tail: i64 = va_arg(ap, i64)
     va_end(ap)
     return s[0] + s[1] + tail
+
+
+@compile(suffix="va_read_extra")
+def va_read_aggregate_carriers(dummy: i32, *args) -> i64:
+    ap = va_start()
+    fp: StructPairF64 = va_arg(ap, StructPairF64)
+    large: StructTripleI64 = va_arg(ap, StructTripleI64)
+    tail: i64 = va_arg(ap, i64)
+    va_end(ap)
+    return i64(fp[0] + fp[1]) + large[0] + large[1] + large[2] + tail
 
 
 # ============================================================================
@@ -201,6 +213,13 @@ def test_call_read_struct_pair() -> i64:
     p[0] = 30
     p[1] = 12
     return va_read_struct_pair(i32(0), p, i64(5))
+
+
+@compile(suffix="va_read_extra")
+def call_read_aggregate_carriers() -> i64:
+    fp: StructPairF64 = (1.5, 6.5)
+    large: StructTripleI64 = (13, 21, 34)
+    return va_read_aggregate_carriers(0, fp, large, i64(55))
 
 
 # ============================================================================
@@ -394,6 +413,9 @@ class TestVaArgPythocCallsPythoc(unittest.TestCase):
     def test_read_struct_pair(self):
         """struct[i64, i64] passed by value through varargs."""
         self.assertEqual(test_call_read_struct_pair(), 47)
+
+    def test_read_float_pair_and_large_record_before_scalar_tail(self):
+        self.assertEqual(call_read_aggregate_carriers(), 131)
 
 
 # ============================================================================

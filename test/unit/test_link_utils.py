@@ -6,13 +6,14 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from llvmlite import binding, ir
 
 from pythoc.ir_helpers import declare_native_global, define_native_alias, render_native_module
-from pythoc.target_layout import get_target_machine
+from pythoc.target_layout import _get_target_machine
 
 from pythoc.utils.link_utils import (
     _errno_slot_accessor,
@@ -38,7 +39,9 @@ class TestCOFFExports(unittest.TestCase):
         reader.linkage = 'weak_odr'
         builder = ir.IRBuilder(reader.append_basic_block())
         builder.ret(builder.load(value))
-        target = get_target_machine(module.triple)
+        # Exercise llvmlite's Windows target creation even on a non-Windows host.
+        with patch('llvmlite.binding.targets.os', SimpleNamespace(name='nt')):
+            target = _get_target_machine.__wrapped__(module.triple, '', '')
         native_module = binding.parse_assembly(render_native_module(module))
         native_module.verify()
 

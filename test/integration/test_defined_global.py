@@ -23,6 +23,8 @@ from pythoc.artifact import LinkPlan
 from pythoc.artifact.native_directives import indirect_function
 from pythoc.decorators.class_statics import _StaticMember
 from pythoc.logger import logger
+from pythoc.utils.cc_utils import compile_c_to_object
+from pythoc.utils.link_utils import link_files
 
 pythoc.init()
 
@@ -568,8 +570,9 @@ int main(void) {
            captured_counter() != 37;
 }
 ''')
-            output = directory / 'consumer'
-            subprocess.run(['cc', source, *objects, '-o', output], check=True)
+            consumer = compile_c_to_object(str(source), str(directory / 'consumer.o'))
+            output = directory / ('consumer.exe' if sys.platform == 'win32' else 'consumer')
+            link_files([consumer, *objects], str(output), link_objects=[], link_libraries=[])
             subprocess.run([output], check=True)
 
 

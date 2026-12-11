@@ -76,8 +76,6 @@ class _InstantiateSource:
     source_kind: str  # "yield_call", "generator_expression"
     func_ast: Optional[ast.FunctionDef]
     capture_bindings: Optional[Dict[str, Any]]
-    source_object_id: int
-    func_name_hint: str
     callee_globals: Optional[Dict[str, Any]] = None
     call_args: Tuple[Any, ...] = ()
 
@@ -144,8 +142,6 @@ def _compile_normalized_source(source: _InstantiateSource) -> Any:
     return _compile_yield_fn_pipeline(
         source.func_ast,
         capture_bindings=source.capture_bindings,
-        source_object_id=source.source_object_id,
-        func_name_hint=source.func_name_hint,
         callee_globals=source.callee_globals,
         bound_types={
             arg.arg: value.get_pc_type()
@@ -193,8 +189,6 @@ def _instantiate_yield(source) -> Any:
         func_ast=fa,
         call_args=tuple(call_args),
         capture_bindings=capture_bindings,
-        source_object_id=id(info.get('placeholder', source)),
-        func_name_hint=fa.name,
         callee_globals=info.get('callee_globals', {}),
     ))
 
@@ -220,8 +214,6 @@ def _instantiate_genexpr(source) -> Any:
         source_kind="generator_expression",
         func_ast=fa,
         capture_bindings=None,          # genexpr captures handled below
-        source_object_id=id(source),
-        func_name_hint="genexpr",
         callee_globals=info.get("globals", {}),
     ))
 
@@ -232,8 +224,6 @@ def _instantiate_closure(source) -> Any:
         source.func_ast,
         capture_references=source._capture_references,
         call_signature=source._pc_call_signature,
-        source_object_id=id(source),
-        func_name_hint=source.func_ast.name,
         callee_globals=source.func_globals,
     )
 
@@ -360,16 +350,18 @@ def _require_yield_type(fa: ast.FunctionDef, type_resolver) -> type:
     return type_resolver.resolve_annotation(fa.returns, fa.returns)
 
 
-def _compute_instantiate_suffix(
-    prefix: str,
-    func_name_hint: str,
-    source_object_id: int,
-    *binding_parts,
-) -> Tuple:
-    """Build a deterministic suffix tuple for compiled artefacts."""
-    parts = [prefix, func_name_hint, source_object_id % 10007]
-    parts.extend(binding_parts)
-    return tuple(parts)
+def _instantiate_suffix(kind, definition, syntax, globals_, *inputs):
+    """Name generated code by its source and specialization inputs."""
+    from ..build.cache import fingerprint_function_content
+    from ..utils.naming import normalize_suffix
+
+    with logger.at_node(definition):
+        location = logger.current_location()
+    origin = tuple(location) if location is not None else ()
+    content = fingerprint_function_content(syntax, globals_, include_ast=False)
+    return normalize_suffix((
+        kind, definition.name, origin, ast.dump(syntax), content.captured, inputs,
+    ))
 
 
 def _build_callee_globals(
@@ -415,7 +407,7 @@ def _compile_ast_function(
     *,
     param_types: Dict[str, type],
     return_type: type,
-    suffix: str,
+    suffix,
     gv: Dict[str, Any],
 ) -> Any:
     """Compile a single AST function via the meta API."""
@@ -432,7 +424,7 @@ def _compile_ast_function(
 def _build_init_into_fn(
     runtime_captures: List[RuntimeCapture],
     ip: type,
-    suffix: str,
+    suffix,
     gv: Dict[str, Any],
     *,
     set_pc: bool = False,
@@ -525,8 +517,6 @@ def _compile_yield_fn_pipeline(
     func_ast: ast.FunctionDef,
     *,
     capture_bindings: Optional[Dict[str, Any]],
-    source_object_id: int,
-    func_name_hint: str,
     callee_globals: Optional[Dict[str, Any]] = None,
     bound_types: Optional[Dict[str, Any]] = None,
     capture_runtime: Optional[List[Tuple[str, type]]] = None,
@@ -538,8 +528,6 @@ def _compile_yield_fn_pipeline(
         func_ast: Yield function AST (may contain parameters).
         capture_bindings: Mapping ``name -> compile_time_value`` for
             arguments that need to be bound at instantiate-time.
-        source_object_id: Used for suffix uniqueness.
-        func_name_hint: Human-readable name fragment for suffix.
         callee_globals: Mapping ``name -> compile_time_value`` for
             external symbols that need to be bound at instantiate-time.
         bound_types: Existing type metadata of evaluated call arguments.
@@ -575,22 +563,6 @@ def _compile_yield_fn_pipeline(
     # Intrinsics + struct param ('s') should never be rewritten
     protect_set: Set[str] = set(_INTRINSICS) | {'s'}
 
-    binding_parts = []
-    if capture_bindings:
-        binding_parts.append(
-            hash(
-                tuple(sorted(capture_bindings.items(), key=lambda kv: kv[0]))
-            ) % 1000003
-        )
-    if runtime_captures:
-        binding_parts.append(
-            hash(tuple(capture.name for capture in runtime_captures)) % 1000003
-        )
-    suffix = _compute_instantiate_suffix(
-        "_y", func_name_hint, source_object_id, *binding_parts
-    )
-    sfx = "_".join(str(p) for p in suffix)
-
     fields = {"_pc": i32, "_yield_value": yield_type}
     state_names = locals_set - protect_set
     local_types, local_nodes = _state_local_types(fa, state_names, type_resolver)
@@ -612,6 +584,10 @@ def _compile_yield_fn_pipeline(
         compiletime_globals=compiletime_globals,
     ))
 
+    suffix = _instantiate_suffix(
+        'yield', func_ast, sm_ast, callee_globals,
+        capture_bindings, tuple(fields.items()), bound_types,
+    )
     _State = _build_state_struct(fields, suffix)
     ip = pc_ptr[_State]
 
@@ -629,13 +605,13 @@ def _compile_yield_fn_pipeline(
         sm_ast,
         param_types={"s": ip},
         return_type=pc_bool,
-        suffix=sfx + "_n",
+        suffix=(suffix, 'next'),
         gv=gv,
     )
     init_into_fn = _build_init_into_fn(
-        runtime_captures, ip, sfx + "_i", gv, set_pc=True
+        runtime_captures, ip, (suffix, 'init'), gv, set_pc=True
     )
-    vf = _cq(_yld_value.instantiate(), sfx + "_v", {"s": ip}, yield_type, gv)
+    vf = _cq(_yld_value.instantiate(), (suffix, 'value'), {"s": ip}, yield_type, gv)
 
     return _build_yield_api(
         nf, vf,
@@ -654,8 +630,6 @@ def _compile_yield_fn_pipeline(
 def _compile_closure_fn_pipeline(
     func_ast: ast.FunctionDef,
     *,
-    source_object_id: int,
-    func_name_hint: str,
     callee_globals: Optional[Dict[str, Any]] = None,
     capture_references: Optional[Dict[str, Any]] = None,
     call_signature: Optional[Dict[str, Any]] = None,
@@ -748,30 +722,18 @@ def _compile_closure_fn_pipeline(
     wrapper_ast.returns = copy.deepcopy(fa.returns)
     ast.fix_missing_locations(wrapper_ast)
 
-    binding_parts = []
-    if capture_bindings:
-        binding_parts.append(
-            hash(tuple(sorted(capture_bindings.items(), key=lambda kv: kv[0]))) % 1000003
-        )
-    if runtime_captures:
-        binding_parts.append(
-            hash(tuple(capture.name for capture in runtime_captures)) % 1000003
-        )
-    suffix = _compute_instantiate_suffix(
-        "_cl", func_name_hint, source_object_id, *binding_parts
-    )
-    sfx = "_".join(str(p) for p in suffix)
-
     fields = {capture.name: capture.pc_type for capture in runtime_captures}
+    parameters = {} if inline_call else {
+        arg.arg: _annotation_ast_to_type(arg.annotation, type_resolver)
+        for arg in fa.args.args
+    }
+    suffix = _instantiate_suffix(
+        'closure', func_ast, wrapper_ast, callee_globals,
+        capture_bindings, tuple(fields.items()), tuple(parameters.items()), return_type,
+        {name: value.get_python_value() for name, value in python_defaults.items()},
+    )
     _State = _build_state_struct(fields, suffix)
     ip = pc_ptr[_State]
-
-    param_types = {}
-    if not inline_call:
-        param_types = {state_arg: ip}
-        for arg in fa.args.args:
-            param_types[arg.arg] = _annotation_ast_to_type(
-                arg.annotation, type_resolver)
 
     from pythoc import move
     gv = dict(callee_globals)
@@ -785,9 +747,9 @@ def _compile_closure_fn_pipeline(
     else:
         cf = _compile_ast_function(
             wrapper_ast,
-            param_types=param_types,
+            param_types={state_arg: ip, **parameters},
             return_type=return_type,
-            suffix=sfx,
+            suffix=(suffix, 'call'),
             gv=gv,
         )
 
@@ -807,7 +769,7 @@ def _compile_closure_fn_pipeline(
     )
 
     init_into_fn = _build_init_into_fn(
-        runtime_captures, ip, sfx + "_ii", gv, set_pc=False
+        runtime_captures, ip, (suffix, 'init'), gv, set_pc=False
     )
 
     return _build_closure_api(
@@ -1068,7 +1030,7 @@ def _state_local_types(fa, state_names, type_resolver):
 # Misc helpers
 # ---------------------------------------------------------------------------
 
-def _build_state_struct(fields_dict: Dict[str, type], suffix: Tuple) -> type:
+def _build_state_struct(fields_dict: Dict[str, type], suffix) -> type:
     from ..decorators.structs import compile_dynamic_class
     class _State:
         __annotations__ = fields_dict

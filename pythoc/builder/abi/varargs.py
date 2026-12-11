@@ -55,24 +55,32 @@ def _call_va_end(builder, ap_ptr):
     builder.call(fn, [ap_ptr])
 
 
-def _type_size(llvm_type):
-    """Approximate size of an LLVM type in bytes (used for slot bumping)."""
-    if isinstance(llvm_type, ir.IntType):
-        return (llvm_type.width + 7) // 8
-    if isinstance(llvm_type, ir.FloatType):
-        return 4
-    if isinstance(llvm_type, ir.DoubleType):
-        return 8
-    if isinstance(llvm_type, ir.PointerType):
-        return 8
-    if isinstance(llvm_type, ir.HalfType):
-        return 2
-    return 8
+def _aarch64_argument_layout(builder, pc_type):
+    from . import get_target_abi
+
+    abi = get_target_abi(builder.module.triple)
+    argument = abi.classify_argument_type(pc_type, builder.module.context)
+    target = argument.original_type
+    size = 8 if argument.is_indirect else abi.get_type_size(target)
+    alignment = 8 if argument.is_indirect else abi.get_type_alignment(target)
+    return argument, size, alignment
 
 
-def _is_fp_type(llvm_type):
-    """True for float/double/vector-of-float (SSE class on x86_64)."""
-    return isinstance(llvm_type, (ir.FloatType, ir.DoubleType))
+def _align_address(builder, pointer, alignment):
+    if alignment <= 8:
+        return pointer
+    address = builder.ptrtoint(pointer, _i64)
+    aligned = builder.and_(builder.add(address, ir.Constant(_i64, alignment - 1)),
+                           ir.Constant(_i64, -alignment))
+    return builder.inttoptr(aligned, _i8ptr)
+
+
+def _load_aarch64_argument(builder, address, argument, name):
+    target = argument.original_type
+    if argument.is_indirect:
+        slot = builder.bitcast(address, target.as_pointer().as_pointer())
+        return builder.load(builder.load(slot), name=name)
+    return builder.load(builder.bitcast(address, target.as_pointer()), name=name)
 
 
 # ---- abstract base ----
@@ -299,8 +307,7 @@ class AArch64AAPCSVAArgLowering(VAArgLowering):
     FP/SIMD regs saved below __vr_top; __vr_offs starts negative and grows to 0.
     Stack args live at __stack (bump forward by align(size, 8)).
 
-    Replicates clang's ``AArch64ABIInfo::EmitAAPCSVAArg`` (simplified for
-    scalar types pythoc currently supports).
+    Uses the target ABI's argument classification for register and stack slots.
     """
 
     _va_list_type = ir.LiteralStructType([_i8ptr, _i8ptr, _i8ptr, _i32, _i32])
@@ -312,16 +319,21 @@ class AArch64AAPCSVAArgLowering(VAArgLowering):
         return ap
 
     def emit_va_arg(self, builder, va_list_ptr, pc_type, name="") -> Any:
-        target_type = pc_type.get_llvm_type(builder.module.context)
+        from ...target_layout import align_up
+        from .coercion import unpack_coerced_parameter
+
+        argument, size, alignment = _aarch64_argument_layout(builder, pc_type)
+        target_type = argument.original_type
+        if not size:
+            return ir.Constant(target_type, None)
         va_struct_ptr = builder.bitcast(
             va_list_ptr, ir.PointerType(self._va_list_type))
 
-        is_fp = _is_fp_type(target_type)
-        type_sz = _type_size(target_type)
-        reg_size = 16 if is_fp else max(type_sz, 8)
-        # Round up to 8-byte multiple for GP
-        if not is_fp:
-            reg_size = (reg_size + 7) // 8 * 8
+        carrier = argument.abi_type
+        register_type = carrier.element if isinstance(carrier, ir.ArrayType) else carrier
+        is_fp = isinstance(register_type, (ir.HalfType, ir.FloatType, ir.DoubleType, ir.VectorType))
+        register_count = carrier.count if isinstance(carrier, ir.ArrayType) else 1
+        reg_size = 16 * register_count if is_fp else align_up(size, 8)
 
         # Offsets:
         #   __stack=0, __gr_top=1, __vr_top=2, __gr_offs=3, __vr_offs=4
@@ -349,6 +361,9 @@ class AArch64AAPCSVAArgLowering(VAArgLowering):
 
         # ---- maybe_reg: try to allocate from register save area ----
         builder.position_at_end(maybe_reg_bb)
+        if not is_fp and alignment > 8:
+            offs = builder.and_(builder.add(offs, ir.Constant(_i32, alignment - 1)),
+                                ir.Constant(_i32, -alignment))
         new_offs = builder.add(offs, ir.Constant(_i32, reg_size),
                                name="new_offs")
         builder.store(new_offs, offs_p)
@@ -365,9 +380,15 @@ class AArch64AAPCSVAArgLowering(VAArgLowering):
             name="reg_top")
         # reg_top points PAST the save area; offset is negative
         reg_addr = builder.gep(top, [offs], name="reg_addr")
-        reg_val = builder.load(
-            builder.bitcast(reg_addr, ir.PointerType(target_type)),
-            name="reg_val")
+        if is_fp and register_count > 1:
+            packed = ir.Constant(carrier, ir.Undefined)
+            for index in range(register_count):
+                slot = builder.gep(reg_addr, [ir.Constant(_i32, 16 * index)])
+                part = builder.load(builder.bitcast(slot, register_type.as_pointer()))
+                packed = builder.insert_value(packed, part, index)
+            reg_val = unpack_coerced_parameter(builder, packed, target_type, carrier, False)
+        else:
+            reg_val = _load_aarch64_argument(builder, reg_addr, argument, "reg_val")
         builder.branch(end_bb)
         in_reg_final = builder.block
 
@@ -376,14 +397,11 @@ class AArch64AAPCSVAArgLowering(VAArgLowering):
         stack_p = builder.gep(
             va_struct_ptr, [ir.Constant(_i32, 0), ir.Constant(_i32, 0)],
             name="stack_p")
-        stack_ptr = builder.load(stack_p, name="stack")
-        stack_val = builder.load(
-            builder.bitcast(stack_ptr, ir.PointerType(target_type)),
-            name="stack_val")
+        stack_ptr = _align_address(builder, builder.load(stack_p, name="stack"), alignment)
+        stack_val = _load_aarch64_argument(builder, stack_ptr, argument, "stack_val")
 
         # Advance __stack by align(type_size, 8)
-        stack_advance = max(type_sz, 8)
-        stack_advance = (stack_advance + 7) // 8 * 8
+        stack_advance = align_up(size, 8)
         new_stack = builder.gep(
             stack_ptr, [ir.Constant(_i32, stack_advance)],
             name="new_stack")
@@ -408,10 +426,8 @@ class AArch64AAPCSVAArgLowering(VAArgLowering):
 class AArch64DarwinVAArgLowering(VAArgLowering):
     """Apple Silicon Darwin va_arg lowering.
 
-    va_list is a plain ``i8*`` stack cursor.  Every variadic argument is
-    passed inline on the stack in an 8-byte-aligned slot, aggregates
-    included -- there is no AAPCS register save area on this target, and
-    unlike Win64 oversized types are not passed by pointer.
+    va_list is a plain ``i8*`` stack cursor with 8-byte slots.
+    Indirect arguments occupy one pointer slot.
     """
 
     def emit_va_start(self, builder) -> Any:
@@ -421,18 +437,20 @@ class AArch64DarwinVAArgLowering(VAArgLowering):
         return ap
 
     def emit_va_arg(self, builder, va_list_ptr, pc_type, name="") -> Any:
-        target_type = pc_type.get_llvm_type(builder.module.context)
-        ap_addr = builder.bitcast(va_list_ptr, ir.PointerType(_i8ptr))
-        cur_ptr = builder.load(ap_addr, name="argp.cur")
+        from ...target_layout import align_up
 
-        type_sz = _type_size(target_type)
-        advance = (max(type_sz, 8) + 7) // 8 * 8
+        argument, size, alignment = _aarch64_argument_layout(builder, pc_type)
+        if not size:
+            return ir.Constant(argument.original_type, None)
+        ap_addr = builder.bitcast(va_list_ptr, ir.PointerType(_i8ptr))
+        cur_ptr = _align_address(builder, builder.load(ap_addr, name="argp.cur"), alignment)
+
+        advance = align_up(size, 8)
         next_ptr = builder.gep(
             cur_ptr, [ir.Constant(_i32, advance)], name="argp.next")
         builder.store(next_ptr, ap_addr)
 
-        typed_ptr = builder.bitcast(cur_ptr, ir.PointerType(target_type))
-        return builder.load(typed_ptr, name=name or "va.arg")
+        return _load_aarch64_argument(builder, cur_ptr, argument, name or "va.arg")
 
 
 # =========================================================================

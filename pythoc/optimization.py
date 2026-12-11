@@ -10,7 +10,7 @@ from .target_layout import _create_target_machine
 
 
 _HAS_DEFAULT_NEW_PM = hasattr(binding, 'create_pass_builder')
-_PIPELINE_POLICY = 'llvm-default-v2'
+_PIPELINE_POLICY = 'llvm-default-v3'
 
 
 def _validate_level(level):
@@ -74,6 +74,14 @@ def _run_new(module, target_machine, level):
     if binding.llvm_version_info < (22,):
         options['size_level'] = config._opt_size
     with binding.create_pipeline_tuning_options(**options) as tuning:
+        # LLVM 22 can reuse one dynamic stack allocation across vector lanes.
+        if binding.llvm_version_info[0] == 22 and level >= 2 and any(
+            inst.opcode == 'alloca'
+            for function in module.functions if not function.is_declaration
+            for block in list(function.blocks)[1:]
+            for inst in block.instructions
+        ):
+            tuning.loop_vectorization = False
         with binding.create_pass_builder(target_machine, tuning) as builder:
             manager = (builder.getModulePassManager() if level
                        else binding.create_new_module_pass_manager())
