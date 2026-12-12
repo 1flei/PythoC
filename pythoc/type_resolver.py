@@ -191,25 +191,6 @@ class TypeResolver:
         return TypeResolver._annotation_expression(annotation, annotation)
 
     @staticmethod
-    def annotation_binding(annotation, namespace, node):
-        """Read a captured name or dotted binding without evaluating an annotation."""
-        expression = TypeResolver._annotation_expression(annotation, node)
-        if not isinstance(expression, ast.AST):
-            return expression
-
-        attributes = []
-        while isinstance(expression, ast.Attribute):
-            attributes.append(expression.attr)
-            expression = expression.value
-        if not isinstance(expression, ast.Name):
-            return None
-
-        value = namespace.get(expression.id)
-        for attribute in reversed(attributes):
-            value = inspect.getattr_static(value, attribute, None)
-        return value
-
-    @staticmethod
     def _annotation_expression(annotation, node):
         original = annotation
         while isinstance(annotation, str) or (
@@ -300,8 +281,6 @@ class TypeResolver:
         """Validate evaluated and directly named runtime types identically."""
         from .builtin_entities.base import _is_type_like
 
-        if getattr(value, '_is_param', False):
-            raise TypeError("'param' cannot be used as a runtime type")
         if not _is_type_like(value):
             raise TypeError(f"Cannot use as type: {value} (type: {type(value)})")
         return value

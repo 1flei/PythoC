@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from pythoc import alias_global, compile, extern, i32, param, ptr, void
+from pythoc import alias_global, compile, extern, i32, ptr, void
 from pythoc.artifact import LinkPlan
 
 
@@ -29,9 +29,12 @@ def same_function_address() -> i32:
     return i32(ptr[void](native_binding) == ptr[void](python_binding))
 
 
-@compile
-def specialize(increment: param, value: i32) -> i32:
-    return value + increment
+def specialize(increment):
+    @compile(suffix=(increment,))
+    def specialize(value: i32) -> i32:
+        return value + increment
+
+    return specialize
 
 
 specialized = specialize(7)

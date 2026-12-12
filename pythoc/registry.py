@@ -135,10 +135,6 @@ class FunctionInfo:
     visibility: Optional[str] = None
     native_abi: Optional[Any] = None
     binding_state: Optional[Any] = None
-    # Parametric polymorphism metadata (populated when parameters are annotated with ``param``).
-    parametric_indices: Optional[List[int]] = None
-    concrete_indices: Optional[List[int]] = None
-    parametric_param_names: Optional[List[str]] = None
     source_start_line: int = 1
 
     @property

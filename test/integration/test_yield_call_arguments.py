@@ -2,7 +2,7 @@
 
 import unittest
 
-from pythoc import compile, consume, i32, inline, linear, nullptr, param, ptr, struct
+from pythoc import compile, consume, i32, inline, linear, nullptr, ptr, struct
 from pythoc.build.output_manager import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase
@@ -31,9 +31,12 @@ def optional_values(value: ptr[i32] = nullptr) -> i32:
     yield optional_value(value)
 
 
-@compile
-def optional_generic(offset: param, value: ptr[i32] = nullptr) -> i32:
-    yield optional_value(value) + offset
+def optional_generic(offset):
+    @compile
+    def optional_generic(value: ptr[i32] = nullptr) -> i32:
+        yield optional_value(value) + offset
+
+    return optional_generic
 
 
 optional_specialization = optional_generic(1)
@@ -128,16 +131,19 @@ def default():
     return 8
 
 
-@compile
-def generic(T: param, value: 'T' = default()) -> 'T':
-    yield value
+def generic(T):
+    @compile
+    def generic(value: 'T' = default()) -> 'T':
+        yield value
+
+    return generic
 
 
 generic_values = generic(i32)
 
 
 @compile
-def parametric_defaults() -> i32:
+def factory_defaults() -> i32:
     total: i32 = 0
     for value in generic_values():
         total += value
@@ -190,9 +196,9 @@ class YieldCallArgumentsTest(DeferredTestCase):
     def test_yield_closure_default_is_eager_at_definition(self):
         self.assertEqual(yield_closure_default(), 21)
 
-    def test_parametric_yield_keeps_definition_time_defaults(self):
+    def test_factory_yield_keeps_definition_time_defaults(self):
         self.assertEqual(default_evaluations, [1])
-        self.assertEqual(parametric_defaults(), 11)
+        self.assertEqual(factory_defaults(), 11)
         self.assertEqual(default_evaluations, [1])
 
     def test_plain_closure_default_is_also_eager_at_definition(self):

@@ -129,17 +129,6 @@ def compile_dynamic_class(
     # === CREATE UNIFIED STRUCT TYPE ===
     field_names = [fname for fname, ftype in cls._struct_fields]
 
-    for fname, ftype in zip(field_names, parsed_field_types):
-        if getattr(ftype, '_is_param', False) or (
-            isinstance(ftype, type) and getattr(ftype, '_is_param', False)
-        ):
-            field_node = field_nodes.get(fname, class_ast)
-            with logger.at_node(field_node, source=diagnostic_source):
-                logger.error(
-                    f"'param' cannot be used as a struct field type ('{fname}')",
-                    node=field_node,
-                    exc_type=TypeError,
-                )
     with logger.at_node(class_ast, source=diagnostic_source):
         unified_type = type_factory(
             parsed_field_types,

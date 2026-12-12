@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 
 from pythoc import (
-    assume, compile, func, i32, llvm_asm, offsetof, param, sizeof, struct,
+    assume, compile, func, i32, llvm_asm, offsetof, sizeof, struct,
     typeof, u64,
 )
 from pythoc import bool as pc_bool
@@ -39,21 +39,24 @@ def aliased_field_name() -> u64:
     return offsetof(Record, FIELD)
 
 
-@compile
-def values(T: param, value: T):
-    yield value
+def values(T):
+    @compile
+    def values(value: T):
+        yield value
+
+    return values
 
 
 @compile
 def yield_direct() -> i32:
-    for value in values(i32, i32(7)):
+    for value in values(i32)(i32(7)):
         return value
     return 0
 
 
 @compile
 def yield_starred() -> i32:
-    for value in values(*(i32, i32(7))):
+    for value in values(i32)(*(i32(7),)):
         return value
     return 0
 
@@ -127,7 +130,7 @@ class CallValueBoundaryTest(DeferredTestCase):
         self.assertEqual(literal_field_name(), 4)
         self.assertEqual(aliased_field_name(), 4)
 
-    def test_parametric_yield_accepts_expanded_arguments(self):
+    def test_factory_yield_accepts_expanded_arguments(self):
         self.assertEqual(yield_direct(), 7)
         self.assertEqual(yield_starred(), 7)
 

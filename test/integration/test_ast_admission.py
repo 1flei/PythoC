@@ -69,15 +69,17 @@ def invalid(
     return 0
 """
         nested = """from __future__ import annotations
-from pythoc import array, compile, i32, param
+from pythoc import array, compile, i32
 
-@compile
-def specialize(N: param, data: array[i32, N]) -> i32:
-    return 0
+def specialize(N):
+    @compile(suffix=N)
+    def implementation(data: array[i32, N]) -> i32:
+        return 0
+    return implementation
 
 @compile
 def caller() -> i32:
-    return specialize(-1, 0)
+    return specialize(-1)(0)
 
 caller()
 """
@@ -86,7 +88,7 @@ caller()
         with TemporaryDirectory() as directory:
             for label, source, location in (
                     ('body', body, '5:9'), ('signature', signature, '6:9'),
-                    ('nested', nested, '5:31')):
+                    ('nested', nested, '6:25')):
                 with self.subTest(label=label):
                     script = Path(directory, f'{label}.py')
                     script.write_text(source, encoding='utf-8')
@@ -109,9 +111,6 @@ caller()
              '3', 'function visibility applies only to functions'),
             ('named_yield', 'from pythoc import compile, i32\n\n'
              "@compile(visibility='hidden')\ndef bad():\n    yield i32(0)\n",
-             '3', 'Native visibility requires a standalone function'),
-            ('named_parametric_yield', 'from pythoc import compile, param\n\n'
-             "@compile(visibility='hidden')\ndef bad(value: param):\n    yield value\n",
              '3', 'Native visibility requires a standalone function'),
             ('bad_enum', "from pythoc import enum, i32\n\n"
              "@enum(i32)\nclass Bad:\n    Variant: '17'\n",
@@ -196,14 +195,12 @@ def bad(index: i32) -> i32:
     def test_invalid_struct_field_reports_its_annotation(self):
         output = StringIO()
         with redirect_stderr(output), self.assertRaisesRegex(
-                TypeError, "cannot be used as a struct field"):
-            from pythoc import param
-
+                TypeError, "Cannot use as type: 17"):
             @compile
             class Invalid:
-                field: param
+                field: '17'
 
-        field_line = type(self).test_invalid_struct_field_reports_its_annotation.__code__.co_firstlineno + 8
+        field_line = type(self).test_invalid_struct_field_reports_its_annotation.__code__.co_firstlineno + 6
         self.assertRegex(output.getvalue(), rf"\[test_ast_admission.py:{field_line}:\d+\]")
 
     def test_inline_error_keeps_the_callee_source_across_modules(self):

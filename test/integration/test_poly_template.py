@@ -9,7 +9,7 @@ from io import StringIO
 from types import SimpleNamespace
 
 from pythoc import (
-    compile, effect, enum, f64, i32, i64, inline, meta, param, poly, ptr, refined, static, typeof, u64,
+    compile, effect, enum, f64, i32, i64, inline, meta, poly, ptr, refined, static, typeof, u64,
 )
 from pythoc.build.output_manager import flush_all_pending_outputs
 from pythoc.session import CompileSession
@@ -322,12 +322,15 @@ with effect(poly_template_bias=SimpleNamespace(amount=40), suffix='large_bias'):
         return add_bias(value) + add_bias(value)
 
 
-@compile
-def twice(T: param, x: T) -> T:
-    return x + x
+def twice(T):
+    @compile(suffix=(T,))
+    def twice(x: T) -> T:
+        return x + x
+
+    return twice
 
 
-double = poly().append_template(lambda T: twice(T))
+double = poly().append_template(twice)
 double_as_float = poly().append_template(lambda T: twice(f64))
 
 
@@ -344,7 +347,7 @@ subtract = poly().append_template(subtract_factory)
 
 @compile
 def run_native(x: i32, y: f64) -> f64:
-    return double(x) + twice(f64, y) + subtract(y, x)
+    return double(x) + twice(f64)(y) + subtract(y, x)
 
 
 @compile
@@ -399,7 +402,7 @@ class PolyTemplateTest(DeferredTestCase):
         self.assertEqual(large_bias(3), 86)
         self.assertEqual(small_bias(4), 22)
 
-    def test_codegen_and_curried_param_specialize_on_first_call(self):
+    def test_codegen_and_python_factories_specialize_on_first_call(self):
         self.assertEqual(run_native(3, 4.5), 16.5)
 
     def test_bad_target_reports_types_at_the_original_call(self):

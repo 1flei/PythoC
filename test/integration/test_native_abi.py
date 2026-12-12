@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from pythoc import array, compile, defer, extern, func, i32, i64, param, ptr, struct, void
+from pythoc import array, compile, defer, extern, func, i32, i64, ptr, struct, void
 from pythoc.artifact import LinkPlan
 from pythoc.artifact.native_abi import NativeABI
 from pythoc.type_id import get_type_id
@@ -30,9 +30,12 @@ def generated_pair(output: ptr[Pair], value: ptr[Pair]) -> void:
     output[0][1] = value[0][1] - 1
 
 
-@compile(native_abi=MS_PAIR)
-def specialize_pair(T: param, output: 'ptr[T]', value: 'ptr[T]') -> void:
-    output[0] = value[0]
+def specialize_pair(T):
+    @compile(suffix=(T,), native_abi=MS_PAIR)
+    def specialize_pair(output: 'ptr[T]', value: 'ptr[T]') -> void:
+        output[0] = value[0]
+
+    return specialize_pair
 
 
 @compile(suffix='explicit_native_abi')
@@ -146,8 +149,8 @@ class TestNativeABI(unittest.TestCase):
         self.assertNotEqual(get_type_id(PairFunction), get_type_id(carriers))
         self.assertEqual(get_type_id(PairFunction), get_type_id(MS_PAIR(carriers)))
 
-    def test_parametric_specialization_keeps_native_abi(self):
-        specialized = specialize_pair._factory_func(Pair)
+    def test_factory_specialization_keeps_native_abi(self):
+        specialized = specialize_pair(Pair)
         self.assertIs(specialized._func_info.native_abi, MS_PAIR)
         self.assertIs(specialized._func_info.callable_pc_type._native_abi, MS_PAIR)
 

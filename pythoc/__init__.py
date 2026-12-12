@@ -22,7 +22,6 @@ from .builtin_entities import (
     va_start, va_arg, va_end,
     pc_literal,
     llvm_asm,
-    param,
     atomic_load, atomic_store, atomic_fetch_add, atomic_fetch_sub, atomic_cas, atomic_fence,
     atomic_fetch_and, atomic_fetch_or, atomic_exchange,
     inf, inff, nan, nanf,
@@ -134,7 +133,6 @@ __all__ = [
     # Other types
     'bool', 'ptr', 'array', 'struct', 'union', 'func', 'enum',
     # Polymorphism
-    'param',
     'poly',
     # Refined types
     'refined', 'assume', 'refine',

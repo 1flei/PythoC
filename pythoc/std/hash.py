@@ -5,8 +5,9 @@ from __future__ import annotations
 import sys
 
 from pythoc import (
-    compile, param, i8, i16, i32, i64, u8, u16, u32, u64, typeof, bool,
+    compile, i8, i16, i32, i64, u8, u16, u32, u64, typeof, bool,
 )
+from pythoc.effect import suppress_effect_suffix
 from pythoc.logger import logger
 from pythoc.source import SourceLocation
 from pythoc.type_descriptor import format_type, same_type
@@ -47,20 +48,20 @@ def _mix64(a: u64, b: u64) -> u64:
     return high64 ^ low64
 
 
-@compile
-def _scalar_hash(T: param, key: T) -> u64:
-    """Abseil-style hash for scalar integer keys.
+def _scalar_key_functions(key_type):
+    # Pure helpers retain the same identity in every effect scope.
+    with suppress_effect_suffix():
+        @compile(suffix=(key_type,))
+        def _scalar_hash(key: key_type) -> u64:
+            """Use Abseil's IntegralFastPath with a fixed seed."""
+            v: u64 = u64(key)
+            return _mix64(_HASH_SEED ^ v, _HASH_K_MUL)
 
-    Mirrors ``absl::Hash``'s IntegralFastPath: cast to unsigned 64-bit and mix
-    with a seed and the fixed multiplier ``kMul``.
-    """
-    v: u64 = u64(key)
-    return _mix64(_HASH_SEED ^ v, _HASH_K_MUL)
+        @compile(suffix=(key_type,))
+        def _identity_eq(a: key_type, b: key_type) -> bool:
+            return a == b
 
-
-@compile
-def _identity_eq(T: param, a: T, b: T) -> bool:
-    return a == b
+    return _scalar_hash, _identity_eq
 
 
 _SCALAR_INTEGER_TYPES = [i8, i16, i32, i64, u8, u16, u32, u64]
@@ -77,7 +78,7 @@ def _key_functions(key_type, hash_fn, eq_fn, node):
         if key_type not in _SCALAR_INTEGER_TYPES:
             logger.error(f'no default hash for key type {format_type(key_type)}',
                          node=node, exc_type=TypeError)
-        return _scalar_hash(key_type), _identity_eq(key_type)
+        return _scalar_key_functions(key_type)
     if hash_fn is None or eq_fn is None:
         logger.error('Custom hash_fn and eq_fn must be supplied together',
                      node=node, exc_type=TypeError)

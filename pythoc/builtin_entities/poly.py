@@ -135,8 +135,6 @@ class poly:
         """Register factory(*argument_types), tried after overloads, newest first.
 
         Return a compiled or inline implementation, or NotImplemented to decline.
-        A factory can return a parametric specialization by calling it with just
-        its compile-time arguments, for example `lambda T: increment(T)`.
         Factories specialize once per type tuple and effect suffix in a session.
         An inline implementation expands in the caller. A factory that defines a
         native function follows normal @compile timing and suffix rules.

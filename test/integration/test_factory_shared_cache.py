@@ -11,13 +11,13 @@ import time
 import unittest
 
 
-FIXTURES = Path(__file__).parent / 'fixtures' / 'parametric_cache'
+FIXTURES = Path(__file__).parent / 'fixtures' / 'factory_cache'
 WORKER = (FIXTURES / 'worker.py').resolve()
 
 
-class ParametricSharedCacheTest(unittest.TestCase):
+class FactorySharedCacheTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(prefix='pc-parametric-cache-')
+        directory = tempfile.TemporaryDirectory(prefix='pc-factory-cache-')
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.definition = self.root / 'shared_definition.py'

@@ -30,9 +30,6 @@ from .types import (
     bool, void, ptr,
 )
 
-# Parametric parameter type
-from .param import param
-
 # Linear token type
 from .linear import linear
 
@@ -147,8 +144,6 @@ __all__ = [
     # Pointer type
     'ptr',
 
-    # Parametric parameter type
-    'param',
 
     # Linear token type
     'linear',

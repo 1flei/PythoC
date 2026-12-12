@@ -9,13 +9,11 @@ Key design decisions (from dependency_cache.md):
 - Mangled names: name_{compile_suffix}_{effect_suffix}
 - Same effect_suffix = same implementation = reused across all callers
 """
-from functools import wraps
 import inspect
 import os
 import ast
 import sys
-import threading
-from typing import Any, List, Optional
+from typing import Optional
 
 
 # Sentinel value to distinguish "not provided" from "provided as None"
@@ -54,23 +52,11 @@ from ..source import SourceLocation, set_ast_source
 DEFAULT_EFFECT_KEY = "__default__"
 
 
-def _is_parametric_type(pc_type):
-    """Check whether a resolved PC type is the ``param`` compile-time parameter type."""
-    return getattr(pc_type, '_is_param', False)
-
-
-def _make_parametric_suffix(param_values):
-    """Build a stable compile suffix from a tuple of parametric argument values."""
-    return normalize_suffix(tuple(param_values))
-
-
 def _extract_raw_annotations(func_ast):
     """Extract raw annotation AST nodes from a function definition.
 
     Returns a dict mapping parameter names to their annotation AST nodes and
-    the key ``'return'`` to the return annotation node.  These raw nodes are
-    kept for parametric functions so that annotations referencing parameter
-    names can be re-resolved at specialization time.
+    the key ``'return'`` to the return annotation node.
     """
     raw = {}
     if func_ast.returns is not None:
@@ -79,363 +65,6 @@ def _extract_raw_annotations(func_ast):
         if arg.annotation is not None:
             raw[arg.arg] = arg.annotation
     return raw
-
-
-def _remove_parametric_params_from_ast(func_ast, parametric_param_names):
-    """Return a new AST with parametric parameters removed.
-
-    The returned AST is a deep copy.  Parametric parameters are removed from
-    ``args.args`` together with their corresponding defaults.  Phase 1 does
-    not support defaults on parametric parameters; an error is raised if one
-    is found.
-    """
-    import copy
-
-    func_ast = copy.deepcopy(func_ast)
-    n_args = len(func_ast.args.args)
-    n_defaults = len(func_ast.args.defaults)
-    default_start = n_args - n_defaults
-
-    new_args = []
-    new_defaults = []
-    for i, arg in enumerate(func_ast.args.args):
-        is_parametric = arg.arg in parametric_param_names
-        if is_parametric:
-            if i >= default_start:
-                logger.error(
-                    f"parametric parameter '{arg.arg}' cannot have a default value",
-                    node=arg, exc_type=TypeError,
-                )
-            continue
-        new_args.append(arg)
-        if i >= default_start:
-            new_defaults.append(func_ast.args.defaults[i - default_start])
-
-    func_ast.args.args = new_args
-    func_ast.args.defaults = new_defaults
-    return func_ast
-
-
-def _param_value_to_ast(value):
-    """Convert a compile-time parametric value into an AST expression node.
-
-    Supports:
-      - PythoC builtin types (e.g. ``i32``) -> ``Name`` node using the type name
-      - Python constants (int, float, str, bool, None) -> ``Constant`` node
-
-    Returns ``None`` for values that cannot be expressed as a standalone AST
-    expression in Phase 1.
-    """
-    from ..builtin_entities import BuiltinEntity
-
-    if isinstance(value, type) and issubclass(value, BuiltinEntity):
-        return ast.Name(id=value.get_name(), ctx=ast.Load())
-    if isinstance(value, BuiltinEntity):
-        return ast.Name(id=value.get_name(), ctx=ast.Load())
-    if isinstance(value, (int, float, str, bool)) or value is None:
-        return ast.Constant(value=value)
-    return None
-
-
-class _ParametricNameSubstitutor(ast.NodeTransformer):
-    """Substitute parametric parameter names with their compile-time values.
-
-    This is needed for yield-based parametric functions because their bodies
-    are inlined into the caller's AST; the caller does not have the parametric
-    names in scope.  Replacing the names with concrete AST expressions (type
-    names for type params, constants for value params) makes the inlined body
-    self-contained.
-    """
-
-    def __init__(self, param_values_by_name):
-        self.param_values_by_name = param_values_by_name
-        self.substitutions = {
-            name: _param_value_to_ast(value)
-            for name, value in param_values_by_name.items()
-        }
-
-    def visit_Name(self, node):
-        replacement = self.substitutions.get(node.id)
-        if replacement is not None:
-            import copy
-            return copy.deepcopy(replacement)
-        return node
-
-
-def _substitute_parametric_names_in_ast(func_ast, param_values_by_name):
-    """Return a new AST with parametric parameter names replaced by values."""
-    import copy
-
-    func_ast = copy.deepcopy(func_ast)
-    substitutor = _ParametricNameSubstitutor(param_values_by_name)
-    return substitutor.visit(func_ast)
-
-
-def _resolve_annotations_with_params(raw_annotations, user_globals, param_values_by_name, parametric_names):
-    """Resolve annotations using a namespace that includes parametric values.
-
-    Annotations for the parametric parameters themselves (e.g. ``T: param``)
-    are skipped because ``param`` is not a runtime type and those parameters
-    are removed from the specialized AST.
-    """
-    from ..type_resolver import TypeResolver
-
-    namespace = dict(user_globals)
-    namespace.update(param_values_by_name)
-    resolver = TypeResolver(module_context=None, user_globals=namespace)
-
-    resolved = {}
-    for name, ann_node in raw_annotations.items():
-        if name in parametric_names:
-            continue
-        resolved[name] = resolver.resolve_annotation(ann_node, ann_node)
-    return resolved
-
-
-def _compile_parametric_specialization(
-    factory_wrapper,
-    param_values,
-    node,
-):
-    """Compile one specialization of a parametric function.
-
-    This is invoked by the factory with the concrete parametric argument values.
-    It transforms the original AST (removing parametric parameters), resolves
-    annotations in a namespace where the parametric names are bound, and uses
-    ``meta.compile_api.compile_ast`` to produce a normal compiled wrapper.
-    """
-    from ..meta.compile_api import compile_ast
-
-    param_names = factory_wrapper._parametric_param_names
-    if len(param_names) != len(param_values):
-        logger.error(f'expected {len(param_names)} parametric arguments, got {len(param_values)}',
-                     node=node, exc_type=TypeError)
-
-    param_values_by_name = dict(zip(param_names, param_values))
-
-    # Build suffix: combine user-provided compile suffix with parametric suffix.
-    param_suffix = _make_parametric_suffix(param_values)
-    original_suffix = factory_wrapper._original_compile_suffix
-    if original_suffix and param_suffix:
-        suffix = f"{original_suffix}_{param_suffix}"
-    elif original_suffix:
-        suffix = original_suffix
-    else:
-        suffix = param_suffix
-
-    # Transform AST: drop parametric parameters.
-    spec_ast = _remove_parametric_params_from_ast(
-        factory_wrapper._original_func_ast,
-        set(param_names),
-    )
-
-    # Resolve annotations with parametric names in scope.
-    raw_annotations = factory_wrapper._raw_annotations
-    source = (factory_wrapper._source_file, factory_wrapper._start_line - 1)
-    with logger.at_node(spec_ast, source=source):
-        resolved = _resolve_annotations_with_params(
-            raw_annotations,
-            factory_wrapper._original_user_globals,
-            param_values_by_name,
-            set(param_names),
-        )
-    return_type = resolved.get('return')
-    param_types = {
-        name: resolved[name]
-        for name in factory_wrapper._concrete_param_names
-    }
-
-    # Augment globals so the body sees parametric names as compile-time values.
-    spec_globals = dict(factory_wrapper._original_user_globals)
-    spec_globals.update(param_values_by_name)
-
-    source_code = factory_wrapper._original_source_code
-    try:
-        source_code = ast.unparse(spec_ast)
-    except Exception:
-        pass
-
-    # Yield-based generators must be returned as placeholders that trigger
-    # inline expansion at call sites, just like non-parametric yield functions.
-    # Because the inlined body is spliced into the caller, any reference to a
-    # parametric parameter name must be replaced by its compile-time value so
-    # the caller can resolve it.
-    from ..ast_visitor.yield_transform import analyze_yield_function
-    yield_analyzer = analyze_yield_function(spec_ast)
-    if yield_analyzer:
-        from ..ast_visitor.yield_transform import create_yield_iterator_wrapper
-
-        inlined_ast = _substitute_parametric_names_in_ast(spec_ast, param_values_by_name)
-        set_ast_source(inlined_ast, source)
-        try:
-            source_code = ast.unparse(inlined_ast)
-        except Exception:
-            pass
-
-        return create_yield_iterator_wrapper(
-            factory_wrapper.__wrapped__, inlined_ast, yield_analyzer, spec_globals,
-            factory_wrapper._source_file, _get_registry(),
-        )
-
-    return compile_ast(
-        spec_ast,
-        param_types=param_types,
-        return_type=return_type,
-        name=factory_wrapper._original_name,
-        suffix=suffix,
-        attrs=factory_wrapper._original_fn_attrs,
-        linkage=getattr(factory_wrapper, '_original_linkage', None),
-        visibility=factory_wrapper._original_visibility,
-        _native_abi=factory_wrapper._original_native_abi,
-        source_file=factory_wrapper._source_file,
-        source_code=source_code,
-        start_line=factory_wrapper._start_line,
-        user_globals=spec_globals,
-        effect_suffix=factory_wrapper._original_effect_suffix,
-        # Loaded groups are immutable, so each function/type specialization
-        # needs its own group. Keep physical source provenance for caching.
-        group_key=(
-            factory_wrapper._source_file,
-            '__parametric__.' + factory_wrapper._original_name,
-            suffix,
-            factory_wrapper._original_effect_suffix,
-        ),
-        copy_ast=False,
-    )
-
-
-def _create_parametric_factory_wrapper(
-    func,
-    func_ast,
-    source_file,
-    source_code,
-    start_line,
-    user_globals,
-    param_names,
-    parametric_param_names,
-    fn_attrs,
-    compile_suffix,
-    effect_suffix,
-    linkage=None,
-    visibility=None,
-    native_abi=None,
-):
-    """Create a factory wrapper for a function with parametric parameters.
-
-    The returned object is callable both from Python and from compiled code.
-    Calling it with all arguments splits out the parametric values, produces a
-    specialization, and forwards the remaining arguments.
-    """
-    parametric_set = set(parametric_param_names)
-    parametric_indices = [i for i, name in enumerate(param_names) if name in parametric_set]
-    concrete_indices = [i for i, name in enumerate(param_names) if name not in parametric_set]
-    concrete_param_names = [param_names[i] for i in concrete_indices]
-
-    raw_annotations = _extract_raw_annotations(func_ast)
-
-    n_parametric = len(parametric_param_names)
-
-    @wraps(func)
-    def wrapper(*args, **kwargs):
-        node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
-        if kwargs:
-            logger.error(f'{func.__name__}() expects positional arguments for specialization',
-                         node=node, exc_type=TypeError)
-        if len(args) == n_parametric and n_parametric < len(param_names):
-            # Partial application: bind compile-time params and return the
-            # specialized wrapper; concrete arguments will be supplied later.
-            return specialize(args, node)
-
-        if len(args) != len(param_names):
-            logger.error(
-                f"{func.__name__}() takes {len(param_names)} positional arguments "
-                f"but {len(args)} were given", node=node, exc_type=TypeError,
-            )
-        param_values = [args[i] for i in parametric_indices]
-        concrete_args = [args[i] for i in concrete_indices]
-        specialized = specialize(param_values, node)
-        return specialized(*concrete_args)
-
-    wrapper._is_compiled = True
-    wrapper._is_parametric = True
-    wrapper._parametric_indices = parametric_indices
-    wrapper._concrete_indices = concrete_indices
-    wrapper._parametric_param_names = parametric_param_names
-    wrapper._concrete_param_names = concrete_param_names
-    wrapper._param_names = param_names
-    wrapper._original_name = func.__name__
-    wrapper._original_func_ast = func_ast
-    wrapper._original_source_code = source_code
-    wrapper._original_user_globals = user_globals
-    wrapper._raw_annotations = raw_annotations
-    wrapper._original_fn_attrs = set(fn_attrs) if fn_attrs else set()
-    wrapper._original_linkage = linkage
-    wrapper._original_visibility = visibility
-    wrapper._original_native_abi = native_abi
-    wrapper._original_compile_suffix = compile_suffix
-    wrapper._original_effect_suffix = effect_suffix
-    wrapper._source_file = source_file
-    wrapper._start_line = start_line
-
-    _specialization_cache = {}
-    _specialization_cache_lock = threading.RLock()
-
-    def specialize(param_values, node):
-        key = tuple(param_values)
-        with _specialization_cache_lock:
-            try:
-                specialized = _specialization_cache.get(key)
-            except TypeError as error:
-                names = ', '.join(parametric_param_names)
-                logger.error(f'{func.__name__}() requires hashable compile-time arguments '
-                             f'for {names}. {error}', node=node, exc_type=TypeError)
-            if specialized is not None:
-                return specialized
-
-            specialized = _compile_parametric_specialization(wrapper, param_values, node)
-            _specialization_cache[key] = specialized
-            return specialized
-
-    def factory(*param_values):
-        node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
-        return specialize(param_values, node)
-
-    wrapper._factory_func = factory
-
-    def handle_call(visitor, func_ref, args, node):
-        if len(args) != len(param_names):
-            logger.error(
-                f"{func.__name__}() takes {len(param_names)} positional arguments "
-                f"but {len(args)} were given",
-                node=node, exc_type=TypeError,
-            )
-
-        param_args = [args[i] for i in parametric_indices]
-        concrete_args = [args[i] for i in concrete_indices]
-
-        param_values = []
-        for arg in param_args:
-            if not arg.is_python_value():
-                logger.error(
-                    "parametric argument must be a compile-time Python value",
-                    node=node, exc_type=TypeError,
-                )
-            param_values.append(arg.get_python_value())
-
-        specialized = specialize(param_values, node)
-
-        # Yield placeholders cannot be lowered like normal compiled wrappers;
-        # they must return inline-expansion metadata to the for-loop visitor.
-        if getattr(specialized, '_is_yield_generated', False):
-            return specialized.handle_call(
-                visitor, func_ref, concrete_args, node
-            )
-
-        from ..call_normalization import lower_compile_handle_call
-        return lower_compile_handle_call(specialized, visitor, func_ref, concrete_args, node)
-
-    wrapper.handle_call = handle_call
-    return wrapper
 
 
 def _materialize_single_specialization(template_wrapper, effect_key, effect_bindings):
@@ -993,77 +622,6 @@ def _compile_impl(func_or_class, option_node,
 
     actual_func_name = func.__name__
 
-    # Find the marker before evaluating annotations that depend on its value.
-    from ..builtin_entities import param as param_marker
-    from ..type_resolver import TypeResolver, report_type_errors
-    annotations = func.__annotations__
-    args = func_ast.args
-    parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs,
-                  args.vararg, args.kwarg]
-    raw_parametric_names = set()
-    for arg in parameters:
-        if arg is None:
-            continue
-        annotation = annotations.get(arg.arg, arg.annotation)
-        if annotation is None:
-            continue
-        node = arg.annotation or arg
-        with report_type_errors(node, source=diagnostic_source):
-            binding = TypeResolver.annotation_binding(annotation, user_globals, node)
-            if binding is param_marker:
-                raw_parametric_names.add(arg.arg)
-
-    # --- Parametric polymorphism: functions with ``param`` parameters are
-    # desugared into a factory.  Resolve their annotations lazily at
-    # specialization time, because parameter names like ``T`` are not in scope
-    # at decoration time.  This must happen before the yield check so that
-    # parametric generator functions are also handled by the factory path.
-    if raw_parametric_names:
-        with logger.at_node(func_ast, source=diagnostic_source):
-            param_names = [arg.arg for arg in native_positional_parameters(func_ast)]
-            # Phase 1 restrictions.
-            if func_ast.args.vararg is not None and func_ast.args.vararg.arg in raw_parametric_names:
-                logger.error(
-                    f"parametric *args is not supported in Phase 1: {func_ast.args.vararg.arg}",
-                    node=func_ast.args.vararg, exc_type=NotImplementedError,
-                )
-            if func_ast.args.kwarg is not None and func_ast.args.kwarg.arg in raw_parametric_names:
-                logger.error(
-                    f"parametric **kwargs is not supported in Phase 1: {func_ast.args.kwarg.arg}",
-                    node=func_ast.args.kwarg, exc_type=NotImplementedError,
-                )
-
-            n_args = len(func_ast.args.args)
-            n_defaults = len(func_ast.args.defaults)
-            default_start = n_args - n_defaults
-            for i, arg in enumerate(func_ast.args.args):
-                if arg.arg in raw_parametric_names and i >= default_start:
-                    logger.error(
-                        f"parametric parameter '{arg.arg}' cannot have a default value",
-                        node=arg, exc_type=TypeError,
-                    )
-
-            # Preserve the original parameter order; ``list(raw_parametric_names)``
-            # would be unordered because it is a set.
-            parametric_param_names = [name for name in param_names if name in raw_parametric_names]
-
-            return _create_parametric_factory_wrapper(
-                func=func,
-                func_ast=func_ast,
-                source_file=source_file,
-                source_code=func_source,
-                start_line=start_line,
-                user_globals=user_globals,
-                param_names=param_names,
-                parametric_param_names=parametric_param_names,
-                fn_attrs=fn_attrs,
-                compile_suffix=compile_suffix,
-                effect_suffix=effect_suffix,
-                linkage=linkage,
-                visibility=visibility,
-                native_abi=native_abi,
-            )
-
     if yield_analyzer:
         set_ast_source(func_ast, diagnostic_source)
         from .visible import get_all_accessible_symbols
@@ -1086,6 +644,7 @@ def _compile_impl(func_or_class, option_node,
         param_names = [arg.arg for arg in native_positional_parameters(func_ast)]
 
         from ..registry import FunctionInfo
+        from ..type_resolver import TypeResolver
 
         type_resolver = TypeResolver(compiler.module.context, user_globals=user_globals)
         return_type_hint = None
@@ -1144,12 +703,6 @@ def _compile_impl(func_or_class, option_node,
         if resolved_kwargs.is_typed:
             param_names.append(resolved_kwargs.param_name)
             param_type_hints[resolved_kwargs.param_name] = resolved_kwargs.parsed_type
-
-        if _is_parametric_type(return_type_hint):
-            logger.error(
-                "'param' cannot be used as a function return type",
-                node=func_ast.returns, exc_type=TypeError,
-            )
 
     # Build mangled name: name_{compile_suffix}_{effect_suffix}
     # compile_suffix comes first, then effect_suffix

@@ -11,7 +11,7 @@ Type classes (i32, f64, etc.) are now used directly instead of PCType instances.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
-from typing import Optional, Any, Dict, List, Union, TYPE_CHECKING
+from typing import Optional, Any, Dict, TYPE_CHECKING
 from llvmlite import ir
 import ast
 import threading
@@ -111,10 +111,6 @@ class FunctionBindingState:
     lock: threading.RLock = field(
         default_factory=threading.RLock, repr=False, compare=False
     )
-    # Parametric polymorphism metadata.
-    parametric_indices: Optional[List[int]] = None
-    concrete_indices: Optional[List[int]] = None
-    parametric_param_names: Optional[List[str]] = None
     # CompileSession this binding belongs to; filled by the @compile
     # wrapper at decoration time.  Implicit output channels (output
     # manager, dependency tracker) are resolved through it.

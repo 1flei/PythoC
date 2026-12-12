@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 import pythoc
-from pythoc import compile, enum, f64, i32, inline, meta, param, poly
+from pythoc import compile, enum, f64, i32, inline, meta, poly
 
 
 @enum(i32)
@@ -35,9 +35,12 @@ def floating_factory(T):
 dispatch = poly(integer).append_template(floating_factory)
 
 
-@compile
-def identity(T: param, value: T) -> T:
-    return value
+def identity(T):
+    @compile(suffix=(T,))
+    def identity(value: T) -> T:
+        return value
+
+    return identity
 
 
 @meta.compile_factory
@@ -45,13 +48,13 @@ def add_one_factory(T):
     return meta.func('add_one', [('value', T)], T, ast.parse('return value + 1').body)
 
 
-forward = poly().append_template(lambda T: identity(T))
+forward = poly().append_template(identity)
 add_one = poly().append_template(add_one_factory)
 
 if '--prepare' in sys.argv:
     specialized_identity = forward.resolve(i32)
     specialized_add_one = add_one.resolve(i32)
-    assert specialized_identity is identity(i32)
+    assert specialized_identity is forward.resolve(i32)
     assert specialized_add_one is add_one_factory(i32)
 
 

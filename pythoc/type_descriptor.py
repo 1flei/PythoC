@@ -727,8 +727,6 @@ def can_zero_initialize(target, _active=None):
 def _callable_type(literal, node=None, *, native_only=False):
     """Read a wrapper signature without introducing a symbol."""
     if getattr(literal, '_is_compiled', False):
-        if getattr(literal, '_is_parametric', False):
-            return None
         info = getattr(literal, '_func_info', None)
         if info is not None and (not native_only or info.native_abi is not None):
             return info.callable_pc_type
@@ -1005,9 +1003,6 @@ def conversion_failure(source, target, value, mode, context):
     if not known:
         return None
     if getattr(literal, '_is_compiled', False) or getattr(literal, '_is_extern', False):
-        if getattr(literal, '_is_parametric', False):
-            return ('A parametric function cannot be used as a first-class value '
-                    'without supplying its compile-time arguments first')
         actual = _callable_type(literal)
         if actual is not None:
             name = getattr(literal, '__name__', getattr(literal, 'func_name', repr(literal)))

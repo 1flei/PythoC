@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from pythoc import compile, compile_to_executable, extern, i32, param, ptr
+from pythoc import compile, compile_to_executable, extern, i32, ptr
 from pythoc import callable_type, python_entry
 from pythoc.artifact import ArtifactRole, LinkPlan
 from pythoc.build.output_manager import get_output_manager
@@ -20,17 +20,20 @@ def link_probe_value() -> i32:
     pass
 
 
-@compile
-def post_inc(T: param, address: ptr[T]) -> T:
-    previous: T = address[0]
-    address[0] = previous + 1
-    return previous
+def post_inc(T):
+    @compile(suffix=(T,))
+    def post_inc(address: ptr[T]) -> T:
+        previous: T = address[0]
+        address[0] = previous + 1
+        return previous
+
+    return post_inc
 
 
 @compile
 def main() -> i32:
     value: i32 = 4
-    previous: i32 = post_inc(i32, ptr(value))
+    previous: i32 = post_inc(i32)(ptr(value))
     return previous + value + link_probe_value() - 46
 
 
