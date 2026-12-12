@@ -69,6 +69,33 @@ class FutureNode:
 
 
 @compile
+class ParamCallback:
+    callback: func[ptr['Param'], i32]
+
+
+@compile
+def call_param_callback(holder: ptr[ParamCallback], value: ptr[Param]) -> i32:
+    return holder.callback(value)
+
+
+@compile
+class Param:
+    value: i32
+
+
+@compile
+def read_param(value: ptr[Param]) -> i32:
+    return value.value
+
+
+@compile
+def call_with_forward_param() -> i32:
+    holder: ParamCallback = (read_param,)
+    value: Param = (42,)
+    return call_param_callback(ptr(holder), ptr(value))
+
+
+@compile
 class FutureHolder:
     values: array[LaterValue, 2]
     selected: 'SomeTypeConstructor[LaterValue]'
@@ -278,6 +305,9 @@ def use_constructed_anonymous_choice() -> i64:
 
 
 class UnifiedTypeResolutionTest(unittest.TestCase):
+    def test_forward_callback_can_reference_param_record(self):
+        self.assertEqual(call_with_forward_param(), 42)
+
     def test_wrapped_definition_uses_its_own_late_local_alias(self):
         self.assertEqual(use_wrapped_local_records(), 4294967338)
 

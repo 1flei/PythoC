@@ -275,6 +275,8 @@ class ptr(BuiltinType):
     @classmethod
     def _handle_getptr_call(cls, visitor, args, node: ast.Call) -> ir.Value:
         """Return the address of the already evaluated operand."""
+        from ..type_resolver import TypeResolver
+
         if len(args) != 1:
             logger.error("ptr() requires exactly one argument", node=node,
                          exc_type=ValueError)
@@ -285,8 +287,9 @@ class ptr(BuiltinType):
         if not lvalue.type_hint:
             logger.error("ptr(): missing PC type hint for lvalue", node=node,
                          exc_type=TypeError)
+        pointer_type = cls.handle_type_subscript(((None, lvalue.type_hint),), node)
         return wrap_value(lvalue.require_place(), kind="value",
-                          type_hint=cls[lvalue.type_hint])
+                          type_hint=TypeResolver.bind_type_references(pointer_type))
 
     @classmethod
     def handle_type_conversion(cls, visitor, value_ref, node: ast.Call = None) -> ir.Value:

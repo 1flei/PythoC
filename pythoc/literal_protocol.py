@@ -281,9 +281,8 @@ def rebuild_mapping_carrier(template: Any, entries: List[Tuple[Any, Any]]) -> An
     )
 
 
-def aggregate_layout(visitor, target_pc_type):
-    """Return ``(llvm_aggregate_type, [slot_pc_type, ...])`` for an array/struct
-    target, or None for non-aggregates.
+def _aggregate_slot_types(target_pc_type):
+    """Return the slot types of an array or struct, or None for other types.
 
     Array slots repeat the (possibly inner-array) element type ``size`` times;
     struct slots are the field types. This is the single description of an
@@ -294,8 +293,6 @@ def aggregate_layout(visitor, target_pc_type):
     from .type_converter import strip_qualifiers
 
     target_pc_type = strip_qualifiers(target_pc_type)
-    ctx = visitor.module.context
-
     if hasattr(target_pc_type, 'is_array') and target_pc_type.is_array():
         dims = target_pc_type.dimensions
         if not isinstance(dims, (list, tuple)):
@@ -306,34 +303,54 @@ def aggregate_layout(visitor, target_pc_type):
         else:
             from .builtin_entities import array
             inner_type = array[(target_pc_type.element_type,) + tuple(dims[1:])]
-        return target_pc_type.get_llvm_type(ctx), [inner_type] * size
+        return [inner_type] * size
 
     if is_schema_type(target_pc_type):
-        field_types = get_schema_field_types(target_pc_type)
-        if field_types is None:
-            return None
-        return target_pc_type.get_llvm_type(ctx), list(field_types)
+        return get_schema_field_types(target_pc_type)
 
     return None
+
+
+def byte_array_literals(target, elements):
+    """Recognize a sequence of Python integer literals for a flat byte array."""
+    from .builtin_entities.python_type import PythonType
+    from .builtin_entities.types import i8, u8
+    from .type_descriptor import strip_qualifiers
+
+    target = strip_qualifiers(target)
+    dimensions = getattr(target, 'dimensions', None)
+    if not dimensions or len(dimensions) != 1 or len(elements) > dimensions[0]:
+        return None
+    if strip_qualifiers(target.element_type) not in (i8, u8):
+        return None
+    integers = []
+    for item in elements:
+        if (isinstance(item, ValueRef) and item.is_python_value()
+                and type(item.type_hint) is PythonType):
+            item = item.get_python_value()
+        if type(item) is not int:
+            return None
+        integers.append(item)
+    return integers, dimensions[0]
 
 
 def _lower_aggregate_slots(visitor, carrier, target_pc_type, element_fn, node):
     """Lower a sequence literal onto an aggregate's slots, or return None.
 
-    Walks the shared :func:`aggregate_layout`, lowering each provided element
+    Uses the slot types to lower each provided element
     through ``element_fn(visitor, elem, slot_pc_type, node)`` and zero-filling any
-    trailing slots. Returns ``(llvm_aggregate_type, [ir_value, ...])``. Returns
-    None when the target is not an aggregate, there are too many initializers, or
-    ``element_fn`` rejects an element (by returning None).
+    trailing slots. Flat byte arrays of Python integer literals can be packed
+    directly. Returns None when the shape or an element is unsupported.
     """
     if not is_sequence_carrier(carrier):
         return None
-    layout = aggregate_layout(visitor, target_pc_type)
-    if layout is None:
-        return None
-    agg_llvm, slot_types = layout
     elements = get_sequence_elements(carrier)
-    if len(elements) > len(slot_types):
+    byte_literals = byte_array_literals(target_pc_type, elements)
+    if byte_literals is not None:
+        integers, size = byte_literals
+        return bytes(value & 255 for value in integers).ljust(size, b'\0')
+    slot_types = _aggregate_slot_types(target_pc_type)
+    if slot_types is None or len(elements) > len(slot_types):
         return None
 
     ctx = visitor.module.context
@@ -347,7 +364,7 @@ def _lower_aggregate_slots(visitor, carrier, target_pc_type, element_fn, node):
         else:
             v = tc.create_zero_constant(slot_type.get_llvm_type(ctx))
         values.append(v)
-    return agg_llvm, values
+    return values
 
 
 def lower_sequence_to_constant(visitor, carrier, target_pc_type, node):
@@ -360,11 +377,10 @@ def lower_sequence_to_constant(visitor, carrier, target_pc_type, node):
     or unsupported shape returns None. Builder-free, so it is valid at global
     scope.
     """
-    lowered = _lower_aggregate_slots(
+    consts = _lower_aggregate_slots(
         visitor, carrier, target_pc_type, _lower_element_to_constant, node)
-    if lowered is None:
+    if consts is None:
         return None
-    _, consts = lowered
     return assemble_aggregate_value(visitor, target_pc_type, consts, node)
 
 
@@ -421,13 +437,12 @@ def materialize_sequence_value(visitor, carrier, target_pc_type, node):
     builder (use at function scope); for static seeds use
     :func:`lower_sequence_to_constant`.
     """
-    lowered = _lower_aggregate_slots(
+    values = _lower_aggregate_slots(
         visitor, carrier, target_pc_type, _lower_element_value, node)
-    if lowered is None:
+    if values is None:
         logger.error(
             f"Cannot materialize sequence literal into {target_pc_type}",
             node=node, exc_type=TypeError)
-    _, values = lowered
     return assemble_aggregate_value(visitor, target_pc_type, values, node)
 
 

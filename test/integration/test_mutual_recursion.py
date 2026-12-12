@@ -8,11 +8,15 @@ regardless of definition order.
 import unittest
 import sys
 import os
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from pythoc import compile, i32, bool
 from pythoc.builtin_entities.types import void
+from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.logger import logger
+from pythoc.session import CompileSession
 
 
 # Mutual recursion: is_even calls is_odd, is_odd calls is_even
@@ -32,6 +36,30 @@ def is_odd(n: i32) -> bool:
     if n == 0:
         return False
     return is_even(n - 1)
+
+
+@compile
+def call_later_group(n: i32) -> i32:
+    return later_group(n)
+
+
+@compile(suffix='later_group')
+def later_group(n: i32) -> i32:
+    return n + 1
+
+
+@compile
+def use_later_yield(n: i32) -> i32:
+    total: i32 = 0
+    for value in later_yield(n):
+        total += value
+    return total
+
+
+@compile
+def later_yield(n: i32) -> i32:
+    yield n
+    yield n + 1
 
 
 class TestMutualRecursion(unittest.TestCase):
@@ -54,6 +82,26 @@ class TestMutualRecursion(unittest.TestCase):
         self.assertEqual(is_odd(3), True)
         self.assertEqual(is_odd(4), False)
         self.assertEqual(is_odd(11), True)
+
+    def test_forward_reference_to_another_group(self):
+        self.assertEqual(call_later_group(3), 4)
+
+    def test_forward_reference_to_yield_definition(self):
+        self.assertEqual(use_later_yield(3), 7)
+
+    def test_late_python_global_is_not_forward_declared(self):
+        global late_python_value
+        with CompileSession(), patch.object(logger, 'raise_on_error', True):
+            @compile(suffix='late_python_value')
+            def read_late_value() -> i32:
+                return late_python_value
+
+            late_python_value = 9
+            try:
+                with self.assertRaisesRegex(NameError, "'late_python_value' not defined"):
+                    flush_all_pending_outputs()
+            finally:
+                del late_python_value
 
 
 # More complex mutual recursion: three functions

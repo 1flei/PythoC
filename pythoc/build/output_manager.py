@@ -3,6 +3,8 @@ import sys
 import atexit
 import threading
 from dataclasses import dataclass, field
+from inspect import getattr_static
+from types import FunctionType
 from typing import Any, List, Optional, Set, Tuple
 from ..utils.link_utils import file_lock
 from .deps import get_dependency_tracker, GroupKey
@@ -760,13 +762,40 @@ class OutputManager:
         return group_scope
 
     def _inject_group_scope(self, iteration: _CompileIteration, group_scope):
-        """Inject group-local function wrappers into compilation globals."""
+        """Complete references to compiled functions before lowering bodies."""
+        from ..context import FunctionBindingState
+
         for _callback, func_info in iteration.items:
-            if func_info.compilation_globals is not None:
-                # Existing entries take precedence for non-function entries.
-                for name, wrapper in group_scope.items():
-                    if name not in func_info.compilation_globals:
-                        func_info.compilation_globals[name] = wrapper
+            namespace = func_info.compilation_globals
+            if namespace is None:
+                continue
+            live = getattr(namespace, 'live_globals', None)
+            # The source file already keys these definitions in the build
+            # cache. Keep ordinary Python values in the decoration snapshot.
+            for name in func_info.binding_state.referenced_names:
+                if name in namespace:
+                    continue
+                wrapper = group_scope.get(name)
+                if wrapper is not None:
+                    namespace[name] = wrapper
+                    continue
+                if live is None or name not in live:
+                    continue
+                wrapper = live[name]
+                binding = getattr_static(wrapper, '_binding', None)
+                if (isinstance(binding, FunctionBindingState)
+                        and binding.wrapper is wrapper
+                        and binding.session is func_info.binding_state.session
+                        and binding.source_file == func_info.source_file
+                        and getattr(binding.compilation_globals, 'live_globals', None) is live):
+                    namespace[name] = wrapper
+                    continue
+                if not isinstance(wrapper, FunctionType):
+                    continue
+                yield_func = getattr(wrapper, '_yield_func_obj', None)
+                if (isinstance(yield_func, FunctionType) and yield_func.__globals__ is live
+                        and yield_func.__code__.co_filename == func_info.source_file):
+                    namespace[name] = wrapper
 
     def _prepare_compile_iteration(self, compiler, iteration: _CompileIteration):
         """Prepare one compile slice before function body lowering."""

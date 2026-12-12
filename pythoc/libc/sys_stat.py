@@ -12,7 +12,7 @@ is exported as ``stat_`` (bound to the C symbol ``stat``), following the
 """
 
 from ..decorators import compile, extern
-from ..builtin_entities import ptr, i8, i32, i64, u16, u32, u64, array, void
+from ..builtin_entities import const, ptr, i8, i32, i64, u16, u32, u64, array, void
 from ..forward_ref import mark_type_defined
 from ._platform import IS_MACOS, IS_LINUX, IS_WINDOWS, IS_ARM64
 from .sys_types import (
@@ -136,13 +136,13 @@ mark_type_defined("stat", stat)
 
 
 @extern(lib="c", name="stat")
-def stat_(path: ptr[i8], buf: ptr[stat]) -> i32:
+def stat_(path: ptr[const[i8]], buf: ptr[stat]) -> i32:
     """Get file status (C symbol ``stat``)."""
     pass
 
 
 @extern(lib="c")
-def lstat(path: ptr[i8], buf: ptr[stat]) -> i32:
+def lstat(path: ptr[const[i8]], buf: ptr[stat]) -> i32:
     """Get file status, do not follow symlinks."""
     pass
 
@@ -154,13 +154,13 @@ def fstat(fd: i32, buf: ptr[stat]) -> i32:
 
 
 @extern(lib="c")
-def chmod(path: ptr[i8], mode: mode_t) -> i32:
+def chmod(path: ptr[const[i8]], mode: mode_t) -> i32:
     """Change file mode bits."""
     pass
 
 
 @extern(lib="c")
-def mkdir(path: ptr[i8], mode: mode_t) -> i32:
+def mkdir(path: ptr[const[i8]], mode: mode_t) -> i32:
     """Create a directory."""
     pass
 

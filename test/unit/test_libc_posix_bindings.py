@@ -2,7 +2,7 @@
 
 import unittest
 
-from pythoc import func, i32, ptr, void
+from pythoc import const, func, i32, ptr, void
 from test.utils.libc_platform import platform_bindings, signature_types
 
 
@@ -18,12 +18,17 @@ class TestPosixBindings(unittest.TestCase):
                     stddef = modules['stddef']
                     types = modules['sys_types']
                     unistd = modules['unistd']
-                    for name in ('pread', 'pwrite'):
+                    for name, buffer_type in (
+                        ('read', ptr[void]), ('write', ptr[const[void]]),
+                        ('pread', ptr[void]), ('pwrite', ptr[const[void]]),
+                    ):
                         function = getattr(unistd, name)
                         expected = [
-                            ('fd', i32), ('buf', ptr[void]),
-                            ('count', stddef.size_t), ('offset', types.off_t),
+                            ('fd', i32), ('buf', buffer_type),
+                            ('count', stddef.size_t),
                         ]
+                        if name in ('pread', 'pwrite'):
+                            expected.append(('offset', types.off_t))
                         self.assertEqual(signature_types(function.param_types),
                                          signature_types(expected))
                         self.assertIs(function.return_type, stddef.ssize_t)
@@ -36,7 +41,7 @@ class TestPosixBindings(unittest.TestCase):
                     self.assertIs(unistd.geteuid.return_type, types.uid_t)
                     thread = modules['pthread']
                     create_parameters = [
-                        ('thread', ptr[types.pthread_t]), ('attr', ptr[void]),
+                        ('thread', ptr[types.pthread_t]), ('attr', ptr[const[void]]),
                         ('start', func[ptr[void], ptr[void]]),
                         ('arg', ptr[void]),
                     ]
@@ -56,7 +61,8 @@ class TestPosixBindings(unittest.TestCase):
                     self.assertIs(dict(stat.fchmod.param_types)['mode'],
                                   types.mode_t)
                     request = dict(modules['time'].nanosleep.param_types)['req']
-                    self.assertIs(request.pointee_type, stat.timespec)
+                    self.assertEqual(signature_types([('req', request)]),
+                                     signature_types([('req', ptr[const[stat.timespec]])]))
 
     def test_mremap_is_linux_only_with_unsigned_sizes(self):
         for platform in ('darwin', 'linux', 'win32'):

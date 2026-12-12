@@ -15,7 +15,7 @@ matching the alignment the C library expects for these objects.
 """
 
 from ..decorators import compile, extern
-from ..builtin_entities import i8, i32, i64, u32, u64, ptr, array, void, func
+from ..builtin_entities import const, i8, i32, i64, u32, u64, ptr, array, void, func
 from ..forward_ref import mark_type_defined
 from ._platform import IS_MACOS, IS_LINUX
 from .sys_types import pthread_t
@@ -122,7 +122,8 @@ def pthread_get_stacksize_np(t: pthread_t) -> u64:
 
 
 @extern(lib="c")
-def pthread_mutex_init(mutex: ptr[pthread_mutex_t], attr: ptr[pthread_mutexattr_t]) -> i32:
+def pthread_mutex_init(mutex: ptr[pthread_mutex_t],
+                       attr: ptr[const[pthread_mutexattr_t]]) -> i32:
     pass
 
 
@@ -163,7 +164,7 @@ def pthread_mutexattr_destroy(attr: ptr[pthread_mutexattr_t]) -> i32:
 
 if IS_MACOS or IS_LINUX:
     @extern(lib="c")
-    def pthread_create(thread: ptr[pthread_t], attr: ptr[void],
+    def pthread_create(thread: ptr[pthread_t], attr: ptr[const[void]],
                        start: func[ptr[void], ptr[void]], arg: ptr[void]) -> i32:
         pass
 

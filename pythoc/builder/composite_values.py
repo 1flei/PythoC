@@ -3,12 +3,15 @@
 from llvmlite import ir
 
 from ..ir_helpers import is_link_time_constant
+from ..llvm_extensions import integer_immediate
 from ..logger import logger
 from .constant_storage import ConstantImageError, union_storage_constant
 
 
 def aggregate_value(builder, pc_type, values, node, context):
     storage = pc_type.get_llvm_type(context)
+    if isinstance(values, bytes):
+        return ir.Constant(storage, bytearray(values))
     paths = getattr(storage, '_pythoc_field_paths', None)
     if paths is None:
         paths = tuple((index,) for index in range(len(storage.elements)))
@@ -34,8 +37,13 @@ def aggregate_value(builder, pc_type, values, node, context):
             if path in fields:
                 return fields[path]
             if isinstance(typ, (ir.BaseStructType, ir.ArrayType)):
-                return ir.Constant(typ, [constant_for(child, (*path, index))
-                                         for index, child in enumerate(typ.elements)])
+                elements = [constant_for(child, (*path, index))
+                            for index, child in enumerate(typ.elements)]
+                if isinstance(typ, ir.ArrayType) and typ.element == ir.IntType(8):
+                    values = [integer_immediate(element) for element in elements]
+                    if None not in values:
+                        return ir.Constant(typ, bytearray(value & 0xff for value in values))
+                return ir.Constant(typ, elements)
             return ir.Constant(typ, None)
 
         return constant_for(storage, ())

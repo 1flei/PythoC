@@ -6,6 +6,8 @@ from typing import NamedTuple
 
 from llvmlite import ir
 
+from ..session import CompileSession
+
 
 _materialization_lock = threading.RLock()
 
@@ -80,7 +82,6 @@ def record_storage(fields, pc_type, node):
 
 def materialize_record(definition, context, node):
     """Declare a record before lowering its possibly recursive fields."""
-    from ..session import CompileSession
     with CompileSession.current().type_graph._lock, _materialization_lock:
         state = getattr(context, '_pythoc_records', None)
         if state is None:

@@ -741,7 +741,7 @@ def _callable_type(literal, node=None, *, native_only=False):
 
 def _literal_relation(literal, target, mode, context):
     from .builtin_entities.types import void
-    from .literal_protocol import (get_mapping_entries, get_sequence_elements,
+    from .literal_protocol import (byte_array_literals, get_mapping_entries, get_sequence_elements,
                                    is_mapping_carrier, is_sequence_carrier,
                                    select_union_member)
     from .schema_protocol import (get_schema_field_names,
@@ -764,6 +764,8 @@ def _literal_relation(literal, target, mode, context):
             return (len(items) == 1 if payload in (None, void) else
                     len(items) == 2 and _literal_item_relation(items[1], payload, mode, context))
         if getattr(target, 'dimensions', None) is not None:
+            if byte_array_literals(target, items) is not None:
+                return True
             # The materializer permits omitted trailing elements and fills zeroes.
             element = _array_item_type(target)
             return (len(items) <= target.dimensions[0]

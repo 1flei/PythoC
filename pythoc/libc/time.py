@@ -8,7 +8,7 @@ Layouts are platform-specific because ``time_t``, ``suseconds_t`` and the
 """
 
 from ..decorators import compile, extern
-from ..builtin_entities import ptr, i8, i32, i64, u64, void
+from ..builtin_entities import const, ptr, i8, i32, i64, u64, void
 from ._platform import IS_MACOS, IS_LINUX, IS_WINDOWS
 from .sys_types import time_t
 
@@ -73,7 +73,7 @@ def gettimeofday(tv: ptr[timeval], tz: ptr[void]) -> i32:
 
 
 @extern(lib='c')
-def utimes(path: ptr[i8], times: ptr[timeval]) -> i32:
+def utimes(path: ptr[const[i8]], times: ptr[const[timeval]]) -> i32:
     """Set file access and modification times."""
     pass
 
@@ -85,13 +85,13 @@ def time(t: ptr[i64]) -> i64:
 
 
 @extern(lib='c')
-def localtime(t: ptr[time_t]) -> ptr[tm]:
+def localtime(t: ptr[const[time_t]]) -> ptr[tm]:
     """Convert calendar time to broken-down local time."""
     pass
 
 
 @extern(lib='c')
-def strftime(s: ptr[i8], maxsize: u64, format: ptr[i8], tm: ptr[tm]) -> u64:
+def strftime(s: ptr[i8], maxsize: u64, format: ptr[const[i8]], tm: ptr[const[tm]]) -> u64:
     """Format broken-down time into a string."""
     pass
 
@@ -100,6 +100,6 @@ if IS_MACOS or IS_LINUX:
     from .sys_stat import timespec as _timespec
 
     @extern(lib='c')
-    def nanosleep(req: ptr[_timespec], rem: ptr[_timespec]) -> i32:
+    def nanosleep(req: ptr[const[_timespec]], rem: ptr[_timespec]) -> i32:
         """Sleep for a relative interval."""
         pass

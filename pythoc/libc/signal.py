@@ -8,7 +8,7 @@ because signal structures differ across OS and architecture.
 
 from .. import compile
 from ..decorators import extern
-from ..builtin_entities import array, func, i16, i32, i64, i8, ptr, u32, u64, union, void
+from ..builtin_entities import const, array, func, i16, i32, i64, i8, ptr, u32, u64, union, void
 from ..forward_ref import mark_type_defined
 from ._platform import IS_MACOS, IS_LINUX, IS_WINDOWS, IS_X86_64, IS_ARM64
 from .stddef import size_t
@@ -165,7 +165,7 @@ def raise_(signum: i32) -> i32:
 
 
 @extern(lib='c', name='sigaction')
-def sigaction_(signum: i32, act: ptr[void], oldact: ptr[void]) -> i32:
+def sigaction_(signum: i32, act: ptr[const[void]], oldact: ptr[void]) -> i32:
     """Examine/change a signal action."""
     pass
 
@@ -183,6 +183,6 @@ def sigfillset(set_: ptr[void]) -> i32:
 
 
 @extern(lib='c')
-def sigprocmask(how: i32, set_: ptr[void], oldset: ptr[void]) -> i32:
+def sigprocmask(how: i32, set_: ptr[const[void]], oldset: ptr[void]) -> i32:
     """Examine and change blocked signals."""
     pass

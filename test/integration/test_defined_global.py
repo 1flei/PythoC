@@ -48,6 +48,17 @@ class RelocatedField:
     count: i32
 
 
+@compile
+class RelocatedArray:
+    entries: array[RelocatedField, 2]
+
+
+@compile
+class ByteFields:
+    numbers: array[u8, 3]
+    text: array[u8, 3]
+
+
 @union
 class RelocatedUnion:
     entry: RelocatedField
@@ -75,6 +86,10 @@ class NativeData:
     pc_relocated_union: static[RelocatedUnion] = lambda: {
         'entry': (13, ptr[i32](ptr[i8](ptr(NativeData.pc_defined_array)) + 8), -21),
     }
+    pc_relocated_array: static[RelocatedArray] = lambda: (
+        ((13, ptr(NativeData.pc_defined_counter), -21),),
+    )
+    pc_byte_fields: static[ByteFields] = lambda: ((257, -1), "\u00e9")
 
 
 for member in (
@@ -232,6 +247,31 @@ def defined_aligned_relocation_read() -> i32:
 
 
 @compile
+def defined_nested_relocation_read() -> i32:
+    return (NativeData.pc_relocated_array.entries[0].element[0]
+            + NativeData.pc_relocated_array.entries[0].count
+            + i32(NativeData.pc_relocated_array.entries[1].tag))
+
+
+@compile
+def byte_fields_match(value: ptr[ByteFields]) -> i32:
+    return i32(
+        value.numbers[0] == 1
+        and value.numbers[1] == 255
+        and value.numbers[2] == 0
+        and value.text[0] == 195
+        and value.text[1] == 169
+        and value.text[2] == 0
+    )
+
+
+@compile
+def defined_byte_fields_match() -> i32:
+    local: static[ByteFields] = ((257, -1), "\u00e9")
+    return byte_fields_match(ptr(NativeData.pc_byte_fields)) + byte_fields_match(ptr(local))
+
+
+@compile
 def runtime_union_initializer(count: i32) -> i32:
     value: UnionSeed = {'small': (u8(3), count)}
     return value.small.count + i32(value.small.tag)
@@ -239,6 +279,12 @@ def runtime_union_initializer(count: i32) -> i32:
 
 @unittest.skipUnless(shutil.which('cc'), 'requires a native C toolchain')
 class DefinedGlobalTest(unittest.TestCase):
+    def test_nested_static_tuple_preserves_relocations_and_zero_fill(self):
+        self.assertEqual(defined_nested_relocation_read(), 16)
+
+    def test_static_byte_arrays_preserve_truncation_encoding_and_zero_fill(self):
+        self.assertEqual(defined_byte_fields_match(), 2)
+
     def test_python_static_access_takes_a_snapshot(self):
         initial = RuntimeCounter.value
         record = RuntimeCounter.record

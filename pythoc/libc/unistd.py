@@ -6,7 +6,7 @@ many portable C sources (e.g. sysconf, getpid, read, write).
 """
 
 from ..decorators import extern
-from ..builtin_entities import ptr, i8, i32, i64, u32, u64, void
+from ..builtin_entities import const, ptr, i8, i32, i64, u32, u64, void
 from ._platform import IS_LINUX, IS_MACOS
 from .stddef import size_t, ssize_t
 from .sys_types import gid_t, off_t, uid_t
@@ -29,7 +29,7 @@ def sysconf(name: i32) -> i64:
 
 
 @extern(lib='c')
-def open(path: ptr[i8], flags: i32, *args) -> i32:
+def open(path: ptr[const[i8]], flags: i32, *args) -> i32:
     """Open or create a file for reading or writing."""
     pass
 
@@ -53,13 +53,13 @@ def close(fd: i32) -> i32:
 
 
 @extern(lib='c')
-def read(fd: i32, buf: ptr[void], count: i64) -> i64:
+def read(fd: i32, buf: ptr[void], count: size_t) -> ssize_t:
     """Read from a file descriptor."""
     pass
 
 
 @extern(lib='c')
-def write(fd: i32, buf: ptr[void], count: i64) -> i64:
+def write(fd: i32, buf: ptr[const[void]], count: size_t) -> ssize_t:
     """Write to a file descriptor."""
     pass
 
@@ -71,7 +71,7 @@ def lseek(fd: i32, offset: i64, whence: i32) -> i64:
 
 
 @extern(lib='c')
-def access(path: ptr[i8], mode: i32) -> i32:
+def access(path: ptr[const[i8]], mode: i32) -> i32:
     """Check user's permissions for a file."""
     pass
 
@@ -95,13 +95,13 @@ def mprotect(addr: ptr[void], len: u64, prot: i32) -> i32:
 
 
 @extern(lib='c')
-def unlink(path: ptr[i8]) -> i32:
+def unlink(path: ptr[const[i8]]) -> i32:
     """Remove a directory entry."""
     pass
 
 
 @extern(lib='c')
-def chdir(path: ptr[i8]) -> i32:
+def chdir(path: ptr[const[i8]]) -> i32:
     """Change working directory."""
     pass
 
@@ -119,13 +119,13 @@ def getuid() -> u32:
 
 
 @extern(lib='c')
-def readlink(path: ptr[i8], buf: ptr[i8], bufsize: u64) -> i64:
+def readlink(path: ptr[const[i8]], buf: ptr[i8], bufsize: u64) -> i64:
     """Read the target of a symbolic link."""
     pass
 
 
 @extern(lib='c')
-def symlink(target: ptr[i8], linkpath: ptr[i8]) -> i32:
+def symlink(target: ptr[const[i8]], linkpath: ptr[const[i8]]) -> i32:
     """Create a symbolic link."""
     pass
 
@@ -169,7 +169,7 @@ if IS_LINUX or IS_MACOS:
 
 
     @extern(lib='c')
-    def pwrite(fd: i32, buf: ptr[void], count: size_t,
+    def pwrite(fd: i32, buf: ptr[const[void]], count: size_t,
                offset: off_t) -> ssize_t:
         """Write to a file descriptor at an offset."""
         pass
@@ -188,7 +188,7 @@ if IS_LINUX or IS_MACOS:
 
 
     @extern(lib='c')
-    def rmdir(path: ptr[i8]) -> i32:
+    def rmdir(path: ptr[const[i8]]) -> i32:
         """Remove an empty directory."""
         pass
 

@@ -13,7 +13,7 @@ import platform
 import sys
 import unittest
 
-from pythoc import compile, i32, i64, nullptr, u32, u64, sizeof, offsetof, void
+from pythoc import compile, const, i8, i32, i64, nullptr, ptr, u32, u64, sizeof, offsetof, void
 from pythoc.libc.signal import raise_, siginfo_t, sigset_t, sigaction
 from pythoc.libc.time import timeval, tm, time_t
 from pythoc.libc.ucontext import ucontext_t
@@ -31,7 +31,7 @@ IS_POSIX = sys.platform != 'win32'
 if IS_POSIX:
     # dirent / cassert refuse to import on Windows; setenv / gethostname
     # have no UCRT symbol.  Guard the imports so collection works everywhere.
-    from pythoc import array, i8, ptr
+    from pythoc import array
     from pythoc.libc.dirent import DIR, dirent, opendir, readdir, closedir
     from pythoc.libc.stdlib import getenv, setenv, unsetenv
     from pythoc.libc.unistd import _SC_PAGESIZE, fsync, geteuid, gethostname, sysconf
@@ -296,14 +296,21 @@ class TestLibcPlatform(unittest.TestCase):
     def test_cassert_symbol(self):
         """cassert exposes the platform assertion handler, or refuses to import."""
         if sys.platform == 'darwin':
-            m = importlib.import_module('pythoc.libc.cassert')
-            self.assertEqual(getattr(m, '__assert_rtn').c_name, '__assert_rtn')
+            name, line_type = '__assert_rtn', i32
         elif sys.platform.startswith('linux'):
-            m = importlib.import_module('pythoc.libc.cassert')
-            self.assertEqual(getattr(m, '__assert_fail').c_name, '__assert_fail')
+            name, line_type = '__assert_fail', u32
         else:
             with self.assertRaises(NotImplementedError):
                 importlib.import_module('pythoc.libc.cassert')
+            return
+        module = importlib.import_module('pythoc.libc.cassert')
+        handler = getattr(module, name)
+        char_pointer = ptr[const[i8]]
+        self.assertEqual(handler.c_name, name)
+        self.assertEqual(handler.config['attrs'], {'noreturn'})
+        self.assertEqual(tuple(typ.get_name() for _, typ in handler.param_types),
+                         tuple(typ.get_name() for typ in
+                               (char_pointer, char_pointer, line_type, char_pointer)))
 
     def test_cassert_cross_platform_shim(self):
         """Both handler names are exported on macOS and Linux: the

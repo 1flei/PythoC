@@ -91,7 +91,9 @@ class TypeQualifier(BuiltinType, metaclass=TypeQualifierMeta):
         base_type = item
         
         # Unwrap nested qualifiers and collect flags
-        while isinstance(base_type, type) and issubclass(base_type, TypeQualifier):
+        # Every qualifier uses this metaclass. ABC subclass checks against a
+        # non-qualifier otherwise search all existing qualifier specializations.
+        while isinstance(base_type, TypeQualifierMeta):
             # Merge flags: OR operation (any True wins)
             for key in flags:
                 if key in base_type._qualifier_flags:

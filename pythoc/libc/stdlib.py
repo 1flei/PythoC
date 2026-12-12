@@ -3,7 +3,7 @@ Standard Library Functions (stdlib.h)
 """
 
 from ..decorators import extern
-from ..builtin_entities import ptr, i8, i32, f64, void, func
+from ..builtin_entities import const, ptr, i8, i32, f64, void, func
 from .stddef import size_t
 from ._platform import C_LONG, C_ULONG, C_LLONG, C_ULLONG
 
@@ -46,27 +46,27 @@ def atexit(func: func[void]) -> i32:
 
 # String conversion
 @extern(lib='c')
-def atoi(str: ptr[i8]) -> i32:
+def atoi(str: ptr[const[i8]]) -> i32:
     """Convert string to integer"""
     pass
 
 @extern(lib='c')
-def atol(str: ptr[i8]) -> C_LONG:
+def atol(str: ptr[const[i8]]) -> C_LONG:
     """Convert string to long integer"""
     pass
 
 @extern(lib='c')
-def atof(str: ptr[i8]) -> f64:
+def atof(str: ptr[const[i8]]) -> f64:
     """Convert string to double"""
     pass
 
 @extern(lib='c')
-def strtol(str: ptr[i8], endptr: ptr[ptr[i8]], base: i32) -> C_LONG:
+def strtol(str: ptr[const[i8]], endptr: ptr[ptr[i8]], base: i32) -> C_LONG:
     """Convert string to long integer"""
     pass
 
 @extern(lib='c')
-def strtod(str: ptr[i8], endptr: ptr[ptr[i8]]) -> f64:
+def strtod(str: ptr[const[i8]], endptr: ptr[ptr[i8]]) -> f64:
     """Convert string to double"""
     pass
 
@@ -83,23 +83,23 @@ def srand(seed: i32) -> None:
 
 # System interaction
 @extern(lib='c')
-def system(command: ptr[i8]) -> i32:
+def system(command: ptr[const[i8]]) -> i32:
     """Execute system command"""
     pass
 
 # P0 additions: env, sort/search, more strto*
 @extern(lib='c')
-def getenv(name: ptr[i8]) -> ptr[i8]:
+def getenv(name: ptr[const[i8]]) -> ptr[i8]:
     """Get environment variable"""
     pass
 
 @extern(lib='c')
-def setenv(name: ptr[i8], value: ptr[i8], overwrite: i32) -> i32:
+def setenv(name: ptr[const[i8]], value: ptr[const[i8]], overwrite: i32) -> i32:
     """Set an environment variable (POSIX)"""
     pass
 
 @extern(lib='c')
-def unsetenv(name: ptr[i8]) -> i32:
+def unsetenv(name: ptr[const[i8]]) -> i32:
     """Unset an environment variable (POSIX)"""
     pass
 
@@ -109,28 +109,28 @@ def qsort(base: ptr[void], nmemb: size_t, size: size_t, compar: ptr[void]) -> No
     pass
 
 @extern(lib='c')
-def bsearch(key: ptr[void], base: ptr[void], nmemb: size_t, size: size_t,
+def bsearch(key: ptr[const[void]], base: ptr[const[void]], nmemb: size_t, size: size_t,
             compar: ptr[void]) -> ptr[void]:
     """Binary search in array (function pointer approximated as ptr[void])"""
     pass
 
 @extern(lib='c')
-def strtoul(str: ptr[i8], endptr: ptr[ptr[i8]], base: i32) -> C_ULONG:
+def strtoul(str: ptr[const[i8]], endptr: ptr[ptr[i8]], base: i32) -> C_ULONG:
     """Convert string to unsigned long."""
     pass
 
 @extern(lib='c')
-def strtoll(str: ptr[i8], endptr: ptr[ptr[i8]], base: i32) -> C_LLONG:
+def strtoll(str: ptr[const[i8]], endptr: ptr[ptr[i8]], base: i32) -> C_LLONG:
     """Convert string to long long."""
     pass
 
 @extern(lib='c')
-def strtoull(str: ptr[i8], endptr: ptr[ptr[i8]], base: i32) -> C_ULLONG:
+def strtoull(str: ptr[const[i8]], endptr: ptr[ptr[i8]], base: i32) -> C_ULLONG:
     """Convert string to unsigned long long."""
     pass
 
 
 @extern(lib='c')
-def realpath(path: ptr[i8], resolved_path: ptr[i8]) -> ptr[i8]:
+def realpath(path: ptr[const[i8]], resolved_path: ptr[i8]) -> ptr[i8]:
     """Resolve a pathname to an absolute path"""
     pass

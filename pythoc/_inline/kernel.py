@@ -7,23 +7,8 @@ Contains:
 - expand_inline(): the AST generation engine
 - merge_inline_globals / restore_globals: shared globals helpers
 
-The expansion uses the quasi-quote layer throughout. Frame templates
-define the complete shape of the inline output, one per exit-rule variant:
-
-  _return_typed_frame  -- return with typed result:
-      [bindings] + result_var: result_type + with label(name): [body]
-
-  _return_void_frame   -- return without result (void/untyped):
-      [bindings] + with label(name): [body]
-
-  _passthrough_frame   -- yield inlining / no return wrapping:
-      [bindings] + [body]
-
-  _yield_frame         -- yield with loop-var declarations:
-      [bindings] + [decls] + [body]
-
-Each param binding is generated via _annotated_binding or _plain_binding
-templates. The call site picks the right frame and feeds all params.
+An expansion binds its parameters, declares any result or loop slots,
+and runs the transformed body in a scoped label when the exit rule needs one.
 """
 
 import ast
@@ -84,22 +69,16 @@ class MetaInlineRequest:
 
 
 # ---------------------------------------------------------------------------
-# Quasi-quote templates
-#
-# These define the *shapes* of generated code declaratively via Python
-# syntax. No manual ast.Call / ast.AnnAssign / ast.With construction.
+# Statement builders
 # ---------------------------------------------------------------------------
 
-# -- Per-param binding templates --
+def _intrinsic_call(name, argument):
+    from ._intrinsics import _PC_INTRINSICS
+    from .definition_bindings import symbol_expression
 
-# Unified: has_annotation controls whether annotation is emitted.
-# _fold_const_if eliminates the dead branch at instantiation.
-@_compiler_quote
-def _param_binding(has_annotation, target, annotation, value):
-    if has_annotation:
-        target: annotation = __pc_intrinsics.move(value)  # noqa: F821
-    if not has_annotation:
-        target = __pc_intrinsics.move(value)  # noqa: F821
+    namespace = symbol_expression('__pc_intrinsics', _PC_INTRINSICS)
+    function = ast.Attribute(value=namespace, attr=name, ctx=ast.Load())
+    return ast.Call(func=function, args=[argument], keywords=[])
 
 
 class _InlineReturnValue:
@@ -141,20 +120,6 @@ def _terminal_return(label_name, body, has_value, make_capture, capture,
             capture(__pc_intrinsics.move(value))  # noqa: F821
     if has_value:
         result_var = __pc_intrinsics.move(capture.take())  # noqa: F821
-
-
-# -- Frame templates --
-# Unified: all branches encoded as const guards.
-# _fold_const_if eliminates dead branches at instantiation.
-@_compiler_quote
-def _inline_frame(has_label, bindings, label_name, decls, body):
-    bindings
-    decls
-    if has_label:
-        with __pc_intrinsics.label(label_name):  # noqa: F821
-            body
-    if not has_label:
-        body
 
 
 # ---------------------------------------------------------------------------
@@ -217,33 +182,24 @@ def _build_rename_map(local_vars, param_vars, captured_vars, inline_id, names):
 
 
 def _build_param_bindings(callee_params, call_args, rename_map):
-    """Build parameter binding statements via unified template.
-
-    Each param is a single _param_binding call with has_annotation as
-    const guard. Returns list of Fragments (auto-spliced by consumers).
-    """
+    """Bind each argument as a move into the callee's renamed parameter."""
     if len(callee_params) != len(call_args):
         raise TypeError(
             f'AST expansion argument count mismatch: expected {len(callee_params)}, '
             f'got {len(call_args)}')
     from .renaming import ScopedVariableRenamer
-    frags = []
+    bindings = []
+    renamer = ScopedVariableRenamer(rename_map)
     for param, argument in zip(callee_params, call_args):
-        param_name = param.arg
-        renamed = rename_map.get(param_name, param_name)
-        arg_value = copy.deepcopy(argument)
-
-        target = ast.Name(id=renamed, ctx=ast.Store())
-        has_annotation = bool(param.annotation)
-
-        frags.append(_param_binding(
-            meta_const(has_annotation),
-            target,
-            ScopedVariableRenamer(rename_map).visit(copy.deepcopy(param.annotation))
-            if has_annotation else ast.Constant(value=0),
-            arg_value,
-        ))
-    return frags
+        target = ast.Name(id=rename_map.get(param.arg, param.arg), ctx=ast.Store())
+        value = _intrinsic_call('move', copy.deepcopy(argument))
+        if param.annotation is None:
+            bindings.append(ast.Assign(targets=[target], value=value))
+        else:
+            annotation = renamer.visit(param.annotation)
+            bindings.append(ast.AnnAssign(target=target, annotation=annotation,
+                                          value=value, simple=1))
+    return bindings
 
 
 def _transform_body(callee_body, exit_rule, rename_map):
@@ -493,22 +449,7 @@ class ReturnValueChecker(ast.NodeVisitor):
 # ---------------------------------------------------------------------------
 
 def expand_inline(request):
-    """Generate inlined AST from a MetaInlineRequest.
-
-    Picks the appropriate unified frame template based on exit rule
-    and return type, then feeds all parameters in one shot::
-
-        _return_typed_frame(bindings, result_var, result_type, label, body)
-        _return_void_frame(bindings, label, body)
-        _yield_frame(bindings, decls, body)
-        _passthrough_frame(bindings, body)
-
-    Args:
-        request: A MetaInlineRequest.
-
-    Returns:
-        InlineResult with .stmts and .required_globals.
-    """
+    """Build an inline body with argument bindings and its scoped exit."""
     from .scope_analyzer import ScopeAnalyzer
     from .exit_rules import ReturnExitRule, YieldExitRule
     from ._intrinsics import _PC_INTRINSICS
@@ -544,8 +485,8 @@ def expand_inline(request):
     rename_map = _build_rename_map(
         local_vars, param_vars, captured_vars, inline_id, names)
 
-    # --- Build param bindings (list[Fragment]) ---
-    binding_frags = _build_param_bindings(
+    # --- Build param bindings ---
+    bindings = _build_param_bindings(
         callee_params, request.call_args, rename_map)
 
     # --- Set exit label BEFORE body transform so goto_end nodes see it ---
@@ -613,7 +554,6 @@ def expand_inline(request):
             renamed_value, ast.Name(id=result_var, ctx=ast.Store()),
         ).stmts
 
-    has_label = exit_label is not None
     decl_stmts = []
     if result_type is not None and result_var is not None:
         # Every reachable value return writes this private slot. Fallthrough
@@ -624,15 +564,11 @@ def expand_inline(request):
             request.exit_rule.loop_bindings, result_type,
             request.caller_context.available_vars, request.exit_rule.rebinding_names))
 
-    frame = _inline_frame(
-        meta_const(has_label),
-        binding_frags,
-        ast.Constant(value=exit_label or "_unused"),
-        decl_stmts,
-        body_stmts,
-    )
-
-    result_stmts = frame.stmts
+    if exit_label is not None:
+        label = _intrinsic_call('label', ast.Constant(value=exit_label))
+        body_stmts = [ast.With(items=[ast.withitem(context_expr=label, optional_vars=None)],
+                               body=body_stmts)]
+    result_stmts = bindings + decl_stmts + body_stmts
 
     # --- Fix locations from call site ---
     for stmt in result_stmts:

@@ -5,7 +5,7 @@ Locale categories and nl_item values follow the selected host platform.
 """
 
 from ..decorators import extern
-from ..builtin_entities import i32, i8, ptr, void
+from ..builtin_entities import const, i32, i8, ptr, void
 from ._platform import IS_MACOS, IS_LINUX, IS_WINDOWS
 
 if IS_MACOS or IS_WINDOWS:
@@ -39,7 +39,7 @@ if not IS_WINDOWS:
 
 
 @extern(lib='c')
-def setlocale(category: i32, locale: ptr[i8]) -> ptr[i8]:
+def setlocale(category: i32, locale: ptr[const[i8]]) -> ptr[i8]:
     """Set or query the current locale for a category."""
     pass
 

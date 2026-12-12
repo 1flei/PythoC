@@ -13,25 +13,29 @@ platform also compile on the other.
 """
 
 from ..decorators import compile, extern
-from ..builtin_entities import i8, i32, u32, ptr, void
+from ..builtin_entities import const, i8, i32, u32, ptr, void
 from ._platform import IS_MACOS, IS_LINUX
 
 
 if IS_MACOS:
-    @extern(lib="c")
-    def __assert_rtn(func: ptr[i8], file: ptr[i8], line: i32, expr: ptr[i8]) -> void:
+    @extern(lib="c", attrs={'noreturn'})
+    def __assert_rtn(func: ptr[const[i8]], file: ptr[const[i8]],
+                     line: i32, expr: ptr[const[i8]]) -> void:
         pass
 
     @compile
-    def __assert_fail(expr: ptr[i8], file: ptr[i8], line: u32, func: ptr[i8]) -> void:
+    def __assert_fail(expr: ptr[const[i8]], file: ptr[const[i8]],
+                      line: u32, func: ptr[const[i8]]) -> void:
         __assert_rtn(func, file, i32(line), expr)
 elif IS_LINUX:
-    @extern(lib="c")
-    def __assert_fail(expr: ptr[i8], file: ptr[i8], line: u32, func: ptr[i8]) -> void:
+    @extern(lib="c", attrs={'noreturn'})
+    def __assert_fail(expr: ptr[const[i8]], file: ptr[const[i8]],
+                      line: u32, func: ptr[const[i8]]) -> void:
         pass
 
     @compile
-    def __assert_rtn(func: ptr[i8], file: ptr[i8], line: i32, expr: ptr[i8]) -> void:
+    def __assert_rtn(func: ptr[const[i8]], file: ptr[const[i8]],
+                     line: i32, expr: ptr[const[i8]]) -> void:
         __assert_fail(expr, file, u32(line), func)
 else:
     raise NotImplementedError(

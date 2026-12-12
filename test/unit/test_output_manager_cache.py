@@ -14,12 +14,31 @@ import tempfile
 import unittest
 
 from pythoc.build.deps import get_dependency_tracker
-from pythoc.build.output_manager import OutputManager
+from pythoc.build.output_manager import OutputManager, _CompileIteration
+from pythoc.context import FunctionBindingState
+from pythoc.registry import FunctionInfo
 
 
 def _combined_hash(hashes):
     combined = '|'.join(sorted(hashes))
     return hashlib.sha256(combined.encode('utf-8')).hexdigest()[:16]
+
+
+class TestCompileGroupScope(unittest.TestCase):
+    def test_injects_only_referenced_names_and_preserves_captures(self):
+        names = ('first', 'forward', 'shadowed', 'unused')
+        group = {name: object() for name in names}
+        captured = object()
+        bindings = FunctionBindingState(
+            referenced_names=frozenset(('forward', 'shadowed', 'missing')),
+            compilation_globals={'shadowed': captured},
+        )
+        info = FunctionInfo('first', 'module.py', binding_state=bindings)
+
+        OutputManager()._inject_group_scope(_CompileIteration([(None, info)]), group)
+
+        self.assertEqual(info.compilation_globals,
+                         {'forward': group['forward'], 'shadowed': captured})
 
 
 class TestCachedObjectCoversPendingSymbols(unittest.TestCase):

@@ -191,7 +191,7 @@ class AbstractBuilder(ABC):
 
     @abstractmethod
     def aggregate_value(self, pc_type, values, node, context, *, emitter=None):
-        """Construct a record or array from its semantic field values."""
+        """Construct an aggregate from typed fields or packed byte array contents."""
 
     @abstractmethod
     def union_value(self, pc_type, member, name, node, context, constant_only, *, emitter=None):

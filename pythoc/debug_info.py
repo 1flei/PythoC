@@ -139,6 +139,7 @@ class DebugInfoBuilder:
         module.add_named_metadata('llvm.module.flags', dwarf_ver)
 
         self._type_cache: Dict[Any, Optional[ir.DIValue]] = {}
+        self._type_sizes: Dict[type, int] = {}
         self._dbg_declare: Optional[ir.Function] = None
 
     def _ensure_dbg_declare(self) -> ir.Function:
@@ -247,9 +248,14 @@ class DebugInfoBuilder:
         pc_type = _resolve_type(pc_type)
         if pc_type is None:
             return 1
+        cacheable = isinstance(pc_type, type)
+        if cacheable and pc_type in self._type_sizes:
+            return self._type_sizes[pc_type]
         if hasattr(pc_type, 'get_size_bytes'):
             size = pc_type.get_size_bytes()
             if size is not None:
+                if cacheable:
+                    self._type_sizes[pc_type] = size
                 return size
         if hasattr(pc_type, '_size_bytes'):
             return pc_type._size_bytes
@@ -334,6 +340,7 @@ class DebugInfoBuilder:
 
         members: List[ir.DIValue] = []
         layout = pc_type.get_layout()
+        self._type_sizes[pc_type] = layout.allocation_size
         for i, (ft, offset_bits) in enumerate(zip(field_types, layout.field_offsets_bits)):
             name = field_names[i] if field_names[i] is not None else f'field_{i}'
             members.append(self._build_member_type(name, ft, offset_bits))

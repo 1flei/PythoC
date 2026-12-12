@@ -3,9 +3,10 @@
 import unittest
 from unittest.mock import patch
 
-from pythoc import array, compile, const, func, i32, i64, ptr, refined, static, u32, union
+from pythoc import array, compile, const, enum, func, i32, i64, ptr, refined, static, u32, union
 from pythoc.builtin_entities.struct import create_struct_type
 from pythoc.forward_ref import mark_type_defined
+from pythoc.logger import logger
 from pythoc.session import CompileSession
 from pythoc.target_layout import make_aggregate_layout_config
 from pythoc.type_graph import (
@@ -326,6 +327,46 @@ class RecordTypeSemanticsTest(unittest.TestCase):
             prepare_type(record)
             validate_type_graph(record)
         self.assertEqual(collect.call_count, 1)
+
+    def test_new_root_rechecks_unresolved_names_in_a_validated_child(self):
+        owner = type('PendingTarget', (), {})
+        first = create_struct_type([i32], ['value'], python_class=owner)
+        conflict = create_struct_type([i64], ['value'], python_class=owner)
+        namespace = {}
+        alias = TypeReference('LexicalAlias', namespace)
+        holder = create_struct_type([ptr[first], ptr[alias]], ['first', 'late'])
+        pointer = ptr[holder]
+
+        validate_type_graph(holder)
+        namespace['LexicalAlias'] = conflict
+        with self.assertRaisesRegex(TypeError, 'Conflicting PythoC record views'):
+            validate_type_graph(pointer)
+
+    def test_enum_tag_type_requires_a_defined_enum(self):
+        reference = TypeReference('ForwardEnum', {})
+        with patch.object(logger, 'raise_on_error', True):
+            with self.assertRaisesRegex(TypeError, 'expects a defined enum type'):
+                enum.tag_type(reference)
+
+    def test_structural_index_is_used_only_when_named_views_need_comparison(self):
+        first = create_struct_type([i32], ['value'], python_class=type('Shared', (), {}))
+        second = create_struct_type([i32], ['value'], python_class=type('Shared', (), {}))
+        index = self.session.type_graph._structural_index
+        with patch.object(index, 'intern', wraps=index.intern) as intern:
+            self.assertIs(canonical_record_type(first), first)
+            intern.assert_not_called()
+            self.assertIs(canonical_record_type(second), first)
+            self.assertGreater(intern.call_count, 0)
+
+    def test_prepared_root_does_not_open_another_binding_transaction(self):
+        record = create_struct_type([i32], ['value'])
+        graph = self.session.type_graph
+        prepare_type(record)
+
+        with patch.object(graph, 'binding_transaction',
+                          wraps=graph.binding_transaction) as transaction:
+            prepare_type(record)
+            transaction.assert_not_called()
 
     def test_new_staged_binding_still_checks_reachable_views(self):
         for holder_owner in (type('StagedCacheHolder', (), {}), None):

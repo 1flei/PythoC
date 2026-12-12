@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, List, Optional, Tuple
 
 from .logger import logger
+from .type_resolver import TypeResolver
 
 
 FieldLayoutEntry = Tuple[int, Optional[str], Any]
@@ -19,7 +20,6 @@ def _issubclass_refined(cls) -> bool:
 
 
 def resolve_schema_type(type_hint: Any) -> Any:
-    from .type_resolver import TypeResolver
     resolved = TypeResolver.resolve_type(type_hint, required=False)
     if isinstance(resolved, type) and _issubclass_refined(resolved):
         base_type = getattr(resolved, '_base_type', None)
@@ -41,13 +41,9 @@ def _ensure_field_layout_resolved(type_hint: Any) -> Any:
 
 
 def _is_literal_carrier_layout(field_owner: Any) -> bool:
-    if not isinstance(field_owner, type):
-        return False
-
-    if any(
-        getattr(field_owner, flag_name, False)
-        for flag_name in ('_is_pc_tuple', '_is_pc_list', '_is_pc_dict')
-    ):
+    if (getattr(field_owner, '_is_pc_tuple', False)
+            or getattr(field_owner, '_is_pc_list', False)
+            or getattr(field_owner, '_is_pc_dict', False)):
         return True
 
     elements = getattr(field_owner, '_elements', None)
@@ -196,14 +192,10 @@ def get_schema_field_name(type_hint: Any, index: int) -> Optional[str]:
 
 
 def is_linear_schema_type(type_hint: Any) -> bool:
-    from .builtin_entities import linear
-
     pending = [type_hint]
     visited = {}
     while pending:
         schema_type = resolve_schema_type(pending.pop())
-        if schema_type is linear:
-            return True
         if not isinstance(schema_type, type):
             continue
         identity = id(schema_type)

@@ -7,7 +7,7 @@ Windows (MSVC/UCRT), so this module refuses to import there.
 """
 
 from ..decorators import compile, extern
-from ..builtin_entities import i8, i32, i64, u8, u16, u64, ptr, array
+from ..builtin_entities import const, i8, i32, i64, u8, u16, u64, ptr, array
 from ..forward_ref import mark_type_defined
 from ._platform import IS_MACOS, IS_LINUX
 
@@ -44,7 +44,7 @@ DIR = i8
 
 
 @extern(lib="c")
-def opendir(name: ptr[i8]) -> ptr[DIR]:
+def opendir(name: ptr[const[i8]]) -> ptr[DIR]:
     """Open a directory stream."""
     pass
 

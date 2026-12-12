@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import threading
 import weakref
 
+from .builtin_entities.python_type import PythonType
 from .builtin_entities.types import void
 from .builtin_entities.union import UnionType
 from .type_descriptor import StructuralTypeIndex, atom, leaf_key, predicate_shape, type_key, _wire
@@ -179,6 +180,9 @@ def _equivalent(first, second, resolver=None):
             continue
         if a is b:
             continue
+        if ((type(a) is PythonType and isinstance(b, type))
+                or (type(b) is PythonType and isinstance(a, type))):
+            return False
         key_a, key_b = id(a), id(b)
         if key_a in forward and forward[key_a] == key_b:
             continue
@@ -191,7 +195,8 @@ def _equivalent(first, second, resolver=None):
             continue
         head_a, children_a = _shape(a)
         head_b, children_b = _shape(b)
-        if _wire(head_a) != _wire(head_b) or len(children_a) != len(children_b):
+        if (head_a[0] != head_b[0] or len(children_a) != len(children_b)
+                or _wire(head_a) != _wire(head_b)):
             return False
         if key_a in forward or key_b in backward:
             return type_key(first, resolver, _validate=False) == type_key(
@@ -227,6 +232,14 @@ class _RecordIndex:
         self.buckets = {}
 
     def representative(self, view, key):
+        if not self.views:
+            self.views[view] = 0
+            return view
+        if len(self.views) == 1:
+            first = next(iter(self.views))
+            if view is first:
+                return first
+            self.buckets[key(first)] = first
         if view not in self.views:
             self.views[view] = len(self.views)
         current = key(view)
@@ -266,12 +279,14 @@ class TypeGraph:
     def _collect(self, root):
         pending, nodes, records = [(root, True)], {}, []
         required = set()
+        needs_pending_scan = False
         while pending:
             original, stored = pending.pop()
             pc_type = _resolve(original)
             if pc_type is None:
                 if stored:
                     raise IncompleteRecordError(f'Incomplete PythoC value type: {original}')
+                needs_pending_scan = True
                 continue
             key = id(pc_type)
             if key in nodes and (not stored or key in required):
@@ -284,8 +299,9 @@ class TypeGraph:
             nodes[key] = (pc_type, children)
             # Identity-only enum variant edges are compared and projected,
             # but the union payload already owns their storage validation.
+            needs_pending_scan |= any(stored is None for _, stored in children)
             pending.extend(_layout_requirements(shape, children, stored))
-        return nodes, records
+        return nodes, records, needs_pending_scan
 
     def _check_storage(self, nodes):
         active, complete = set(), set()
@@ -329,7 +345,7 @@ class TypeGraph:
             declarations = {}
             canonical = {}
             try:
-                nodes, records = self._collect(root)
+                nodes, records, needs_pending_scan = self._collect(root)
                 for view in records:
                     owner = _owner(view)
                     names, fields, layout = _fields(view)
@@ -365,7 +381,11 @@ class TypeGraph:
                     if isinstance(reference, TypeReference):
                         references.add(reference)
 
-                keys = self._structural_index.intern(root, on_unresolved=pending)
+                # Ordinary, fully bound records only need a structural key
+                # when two views share a name. Pending bindings still require
+                # the full identity projection, including non-storage edges.
+                keys = (self._structural_index.intern(root, on_unresolved=pending)
+                        if needs_pending_scan else {})
 
                 def key(view):
                     if id(view) not in keys:
@@ -478,66 +498,72 @@ class TypeGraph:
         """Fix reachable bindings before layout, ABI, or LLVM construction."""
         if pc_type is None:
             return
-        with self._lock, self.binding_transaction():
-            prepared = self.prepared_types
-            pending, seen, active = [(pc_type, True, 0, None, False)], {}, {}
-            parents, incomplete, required = {}, set(), set()
-            while pending:
-                current, stored, depth, parent, finish = pending.pop()
-                if finish:
-                    del active[id(current)]
-                    continue
-                current = TypeResolver.resolve_type(current, required=stored, freeze=True)
-                current = _resolve(current)
-                if current is None:
-                    if not stored and parent is not None:
-                        incomplete.add(parent)
-                    continue
-                if isinstance(current, type) and (
-                        current in prepared or current in self._preparation[1]):
-                    continue
-                # Unions and enums have finite backing storage even when pointers
-                # refer back to them; unlike pointer-only aliases, they break the
-                # recursive LLVM construction dependency.
-                depth += (named_record(current) is not None
-                          or getattr(current, '_is_union', False)
-                          or getattr(current, '_is_enum', False))
-                key = id(current)
-                if parent is not None:
-                    parents.setdefault(key, set()).add(parent)
-                if key in active:
-                    if depth <= active[key]:
-                        raise TypeError('Recursive type constructors require a named record')
-                    continue
-                if key in seen and (not stored or key in required):
-                    continue
-                if stored:
-                    required.add(key)
-                seen[key] = current
-                active[key] = depth
-                pending.append((current, stored, depth, parent, True))
-                shape, children = _shape(current)
-                owner = getattr(current, '_python_class', None)
-                declaration = getattr(owner, '_type_declaration', None)
-                if declaration is not None:
-                    # Static fields are absent from the instance graph, but their
-                    # bindings also determine this declaration's storage projection.
-                    children = tuple((pc_type, True) for _, _, pc_type, _ in declaration)
-                pending.extend((child, need, depth, key, False)
-                               for child, need in _layout_requirements(shape, children, stored))
-            if seen:
-                self.validate(pc_type)
-            # An opaque pointee may resolve on a later use. Keep preparing
-            # types that depend on it and reuse the already frozen subgraphs.
-            needs_resolution = list(incomplete)
-            for child in needs_resolution:
-                for parent in parents.get(child, ()):
-                    if parent not in incomplete:
-                        incomplete.add(parent)
-                        needs_resolution.append(parent)
-            self._preparation[1].update(
-                value for key, value in seen.items()
-                if key not in incomplete and isinstance(value, type))
+        with self._lock:
+            if isinstance(pc_type, type) and _resolve(pc_type) in self.prepared_types:
+                return
+            with self.binding_transaction():
+                self._prepare_type(pc_type)
+
+    def _prepare_type(self, pc_type):
+        prepared = self.prepared_types
+        pending, seen, active = [(pc_type, True, 0, None, False)], {}, {}
+        parents, incomplete, required = {}, set(), set()
+        while pending:
+            current, stored, depth, parent, finish = pending.pop()
+            if finish:
+                del active[id(current)]
+                continue
+            current = TypeResolver.resolve_type(current, required=stored, freeze=True)
+            current = _resolve(current)
+            if current is None:
+                if not stored and parent is not None:
+                    incomplete.add(parent)
+                continue
+            if isinstance(current, type) and (
+                    current in prepared or current in self._preparation[1]):
+                continue
+            # Unions and enums have finite backing storage even when pointers
+            # refer back to them; unlike pointer-only aliases, they break the
+            # recursive LLVM construction dependency.
+            depth += (named_record(current) is not None
+                      or getattr(current, '_is_union', False)
+                      or getattr(current, '_is_enum', False))
+            key = id(current)
+            if parent is not None:
+                parents.setdefault(key, set()).add(parent)
+            if key in active:
+                if depth <= active[key]:
+                    raise TypeError('Recursive type constructors require a named record')
+                continue
+            if key in seen and (not stored or key in required):
+                continue
+            if stored:
+                required.add(key)
+            seen[key] = current
+            active[key] = depth
+            pending.append((current, stored, depth, parent, True))
+            shape, children = _shape(current)
+            owner = getattr(current, '_python_class', None)
+            declaration = getattr(owner, '_type_declaration', None)
+            if declaration is not None:
+                # Static fields are absent from the instance graph, but their
+                # bindings also determine this declaration's storage projection.
+                children = tuple((pc_type, True) for _, _, pc_type, _ in declaration)
+            pending.extend((child, need, depth, key, False)
+                           for child, need in _layout_requirements(shape, children, stored))
+        if seen:
+            self.validate(pc_type)
+        # An opaque pointee may resolve on a later use. Keep preparing
+        # types that depend on it and reuse the already frozen subgraphs.
+        needs_resolution = list(incomplete)
+        for child in needs_resolution:
+            for parent in parents.get(child, ()):
+                if parent not in incomplete:
+                    incomplete.add(parent)
+                    needs_resolution.append(parent)
+        self._preparation[1].update(
+            value for key, value in seen.items()
+            if key not in incomplete and isinstance(value, type))
 
 
 def _current_graph():

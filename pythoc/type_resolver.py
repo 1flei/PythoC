@@ -242,6 +242,7 @@ class TypeResolver:
         Returns:
             ValueRef(kind='python', value=<type>)
         """
+        text = annotation if isinstance(annotation, str) else None
         annotation = self._annotation_expression(annotation, node)
         if not isinstance(annotation, ast.AST):
             return self._wrap_as_python_value(annotation)
@@ -251,7 +252,7 @@ class TypeResolver:
         # to decide whether to return Python list or pc_list
         visitor = self.visitor if self.visitor is not None else self._get_constexpr_visitor()
         if self.visitor is None:
-            expression = ast.unparse(annotation)
+            expression = ast.unparse(annotation) if text is None else text
             names = TypeResolver.expression_names(expression)
             namespace = TypeResolver._reference_namespace(expression, self.user_globals)
             namespace.update(TypeResolver._resolution_namespace(self.user_globals, names))

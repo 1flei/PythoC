@@ -7,6 +7,7 @@ classes). Raw LLVM types are used only internally for IR instruction selection.
 Reverse inference from LLVM to PC is intentionally not supported.
 """
 
+from math import prod
 from typing import Optional, Union, Any, Tuple, cast
 from llvmlite import ir
 
@@ -502,8 +503,6 @@ class TypeConverter:
         (e.g. a struct field of type array[i8, N]).
         """
         from .literal_protocol import materialize_sequence_value
-        from .builtin_entities.pc_list import pc_list
-        from .valueref import wrap_python_constant, wrap_value
 
         if not self._is_byte_array_type(target_array_type):
             logger.error(
@@ -512,30 +511,17 @@ class TypeConverter:
             )
 
         bytes_data = string_val.encode('utf-8')
-        dims = getattr(target_array_type, 'dimensions', None) or ()
-        total_size = 1
-        for dim in dims:
-            total_size *= dim
-
-        if len(bytes_data) < total_size:
-            byte_values = list(bytes_data) + [0]  # implicit null terminator
-        elif len(bytes_data) == total_size:
-            byte_values = list(bytes_data)
-        else:
+        total_size = prod(target_array_type.dimensions)
+        if len(bytes_data) > total_size:
             logger.error(
                 f"String literal is too long for {target_array_type}: "
                 f"{len(bytes_data)} bytes given, {total_size} bytes available",
                 node=node, exc_type=TypeError,
             )
 
-        # Zero-fill any remaining slots.
-        while len(byte_values) < total_size:
-            byte_values.append(0)
-
-        elements = [wrap_python_constant(b) for b in byte_values]
-        pc_list_carrier = pc_list.from_elements(elements)
+        elements = tuple(bytes_data.ljust(total_size, b'\0'))
         array_value = materialize_sequence_value(
-            self._visitor, pc_list_carrier, target_array_type, node)
+            self._visitor, elements, target_array_type, node)
         return wrap_value(
             array_value,
             kind="value",

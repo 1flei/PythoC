@@ -3,7 +3,7 @@ Standard I/O Library Functions (stdio.h)
 """
 
 from ..decorators import compile, extern, extern_global
-from ..builtin_entities import ptr, i8, i32, u32, void
+from ..builtin_entities import const, ptr, i8, i32, u32, void
 from ..forward_ref import mark_type_defined
 from ._platform import IS_MACOS, IS_WINDOWS
 from ._platform import C_LONG
@@ -30,17 +30,17 @@ __all__ = [
 
 # Input/Output functions
 @extern(lib='c')
-def printf(format: ptr[i8], *args) -> i32:
+def printf(format: ptr[const[i8]], *args) -> i32:
     """Print formatted output to stdout"""
     pass
 
 @extern(lib='c')
-def scanf(format: ptr[i8], *args) -> i32:
+def scanf(format: ptr[const[i8]], *args) -> i32:
     """Read formatted input from stdin"""
     pass
 
 @extern(lib='c')
-def puts(s: ptr[i8]) -> i32:
+def puts(s: ptr[const[i8]]) -> i32:
     """Write string to stdout with newline"""
     pass
 
@@ -61,7 +61,7 @@ def putchar(c: i32) -> i32:
 
 # File operations (simplified signatures)
 @extern(lib='c')
-def fopen(filename: ptr[i8], mode: ptr[i8]) -> ptr[i8]:
+def fopen(filename: ptr[const[i8]], mode: ptr[const[i8]]) -> ptr[i8]:
     """Open a file"""
     pass
 
@@ -71,17 +71,17 @@ def fclose(stream: ptr[i8]) -> i32:
     pass
 
 @extern(lib='c')
-def remove(filename: ptr[i8]) -> i32:
+def remove(filename: ptr[const[i8]]) -> i32:
     """Remove a file"""
     pass
 
 @extern(lib='c')
-def freopen(filename: ptr[i8], mode: ptr[i8], stream: ptr[i8]) -> ptr[i8]:
+def freopen(filename: ptr[const[i8]], mode: ptr[const[i8]], stream: ptr[i8]) -> ptr[i8]:
     """Reopen a file using a different file name/mode."""
     pass
 
 @extern(lib='c')
-def fdopen(fd: i32, mode: ptr[i8]) -> ptr[i8]:
+def fdopen(fd: i32, mode: ptr[const[i8]]) -> ptr[i8]:
     """Open a stream from an existing file descriptor."""
     pass
 
@@ -91,7 +91,7 @@ def fread(ptr: ptr[void], size: size_t, count: size_t, stream: ptr[i8]) -> size_
     pass
 
 @extern(lib='c')
-def fwrite(ptr: ptr[void], size: size_t, count: size_t, stream: ptr[i8]) -> size_t:
+def fwrite(ptr: ptr[const[void]], size: size_t, count: size_t, stream: ptr[i8]) -> size_t:
     """Write data to file"""
     pass
 
@@ -101,29 +101,29 @@ def fgets(s: ptr[i8], size: i32, stream: ptr[i8]) -> ptr[i8]:
     pass
 
 @extern(lib='c')
-def fputs(s: ptr[i8], stream: ptr[i8]) -> i32:
+def fputs(s: ptr[const[i8]], stream: ptr[i8]) -> i32:
     """Write string to file"""
     pass
 
 @extern(lib='c')
-def fprintf(stream: ptr[i8], format: ptr[i8], *args) -> i32:
+def fprintf(stream: ptr[i8], format: ptr[const[i8]], *args) -> i32:
     """Print formatted output to file"""
     pass
 
 @extern(lib='c')
-def fscanf(stream: ptr[i8], format: ptr[i8], *args) -> i32:
+def fscanf(stream: ptr[i8], format: ptr[const[i8]], *args) -> i32:
     """Read formatted input from file"""
     pass
 
 
 @extern(lib='c')
-def sscanf(s: ptr[i8], format: ptr[i8], *args) -> i32:
+def sscanf(s: ptr[const[i8]], format: ptr[const[i8]], *args) -> i32:
     """Read formatted input from a string"""
     pass
 
 
 @extern(lib='c')
-def popen(command: ptr[i8], mode: ptr[i8]) -> ptr[FILE]:
+def popen(command: ptr[const[i8]], mode: ptr[const[i8]]) -> ptr[FILE]:
     """Open a pipe to a subprocess"""
     pass
 
@@ -189,7 +189,7 @@ if not IS_WINDOWS:
 
 # P0 additions: buffering, seeking, char IO, formatted to buffers
 @extern(lib='c')
-def perror(s: ptr[i8]) -> void:
+def perror(s: ptr[const[i8]]) -> void:
     """Print a system error message to stderr"""
     pass
 
@@ -250,26 +250,26 @@ def ungetc(c: i32, stream: ptr[i8]) -> i32:
     pass
 
 @extern(lib='c')
-def sprintf(s: ptr[i8], format: ptr[i8], *args) -> i32:
+def sprintf(s: ptr[i8], format: ptr[const[i8]], *args) -> i32:
     """Write formatted output to string"""
     pass
 
 @extern(lib='c')
-def snprintf(s: ptr[i8], n: size_t, format: ptr[i8], *args) -> i32:
+def snprintf(s: ptr[i8], n: size_t, format: ptr[const[i8]], *args) -> i32:
     """Write formatted output to sized buffer"""
     pass
 
 @extern(lib='c')
-def vprintf(format: ptr[i8], ap: ptr[i8]) -> i32:
+def vprintf(format: ptr[const[i8]], ap: ptr[i8]) -> i32:
     """Formatted print using va_list"""
     pass
 
 @extern(lib='c')
-def vfprintf(stream: ptr[i8], format: ptr[i8], ap: ptr[i8]) -> i32:
+def vfprintf(stream: ptr[i8], format: ptr[const[i8]], ap: ptr[i8]) -> i32:
     """Formatted file print using va_list"""
     pass
 
 @extern(lib='c')
-def vsnprintf(s: ptr[i8], n: size_t, format: ptr[i8], ap: ptr[i8]) -> i32:
+def vsnprintf(s: ptr[i8], n: size_t, format: ptr[const[i8]], ap: ptr[i8]) -> i32:
     """Formatted to sized buffer using va_list"""
     pass

@@ -8,7 +8,7 @@ both glibc and darwin).
 """
 
 from ..decorators import extern
-from ..builtin_entities import ptr, i8, i32, void
+from ..builtin_entities import const, ptr, i8, i32, void
 from ._platform import IS_LINUX, IS_MACOS
 from .stddef import size_t
 
@@ -26,7 +26,7 @@ iconv_t = ptr[void]
 
 
 @extern(lib=_iconv_lib)
-def iconv_open(tocode: ptr[i8], fromcode: ptr[i8]) -> iconv_t:
+def iconv_open(tocode: ptr[const[i8]], fromcode: ptr[const[i8]]) -> iconv_t:
     """Allocate a conversion descriptor for tocode/fromcode."""
     pass
 
