@@ -6,7 +6,7 @@ from contextlib import redirect_stderr
 from io import StringIO
 from unittest.mock import patch
 
-from llvmlite import ir
+from llvmlite import binding, ir
 
 from pythoc import (
     array,
@@ -288,20 +288,40 @@ class TestTargetLayout(unittest.TestCase):
     def test_immutable_primitive_facts_are_queried_only_once(self):
         target = TargetLayout()
         llvm_type = ir.IntType(23)
-        with patch.object(llvm_type, 'get_abi_size',
-                          wraps=llvm_type.get_abi_size) as size_query:
+        with patch.object(binding, 'parse_assembly',
+                          wraps=binding.parse_assembly) as parse:
             for _ in range(5):
                 self.assertEqual(target.primitive(llvm_type).allocation_size, 4)
-        self.assertEqual(size_query.call_count, 1)
+        self.assertEqual(parse.call_count, 1)
 
-    def test_identified_type_facts_are_not_frozen_in_primitive_cache(self):
-        target = TargetLayout()
-        context = ir.Context()
-        named = context.get_identified_type('UncachedLayoutRecord')
-        named.set_body(ir.IntType(64))
-        with patch.object(named, 'get_abi_size', side_effect=[8, 16]):
-            self.assertEqual(target.primitive(named).allocation_size, 8)
-            self.assertEqual(target.primitive(named).allocation_size, 16)
+    def test_identified_type_layout_is_cached_by_storage(self):
+        target = TargetLayout(target_data=binding.create_target_data(
+            'e-p:64:64-i8:8-n8:16:32:64'))
+        first = ir.Context().get_identified_type('Record')
+        second = ir.Context().get_identified_type('Record')
+        first.set_body(ir.IntType(8), first.as_pointer())
+        second.set_body(ir.IntType(8), ir.IntType(16).as_pointer())
+        with patch.object(binding, 'parse_assembly',
+                          wraps=binding.parse_assembly) as parse:
+            self.assertEqual(target.primitive(first).allocation_size, 16)
+            self.assertEqual(target.element_offset(second, 1), 8)
+            self.assertEqual(parse.call_count, 1)
+            second.packed = True
+            self.assertEqual(target.primitive(second).allocation_size, 9)
+            self.assertEqual(target.element_offset(second, 1), 1)
+            self.assertEqual(target.element_offset(first, 1), 8)
+            self.assertEqual(parse.call_count, 2)
+
+    def test_pointer_address_spaces_keep_distinct_storage_layouts(self):
+        target = TargetLayout(target_data=binding.create_target_data(
+            'e-p:64:64-p1:32:32-i8:8-n8:16:32:64'))
+        for space, size in ((0, 8), (1, 4)):
+            with self.subTest(address_space=space):
+                pointer = ir.IntType(16).as_pointer(space)
+                record = ir.LiteralStructType((ir.IntType(8), pointer))
+                self.assertEqual(target.primitive(pointer).allocation_size, size)
+                self.assertEqual(target.primitive(record).allocation_size, 2 * size)
+                self.assertEqual(target.element_offset(record, 1), size)
 
     def test_integer_promotion_uses_value_width_not_allocation(self):
         from pythoc.type_descriptor import common_numeric_type

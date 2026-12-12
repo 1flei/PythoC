@@ -333,13 +333,10 @@ class DebugInfoBuilder:
         field_names = self._get_field_names(pc_type)
 
         members: List[ir.DIValue] = []
-        offsets = pc_type.get_layout().field_offsets_bits
-        for i, (ft, offset_bits) in enumerate(zip(field_types, offsets)):
+        layout = pc_type.get_layout()
+        for i, (ft, offset_bits) in enumerate(zip(field_types, layout.field_offsets_bits)):
             name = field_names[i] if field_names[i] is not None else f'field_{i}'
             members.append(self._build_member_type(name, ft, offset_bits))
-
-        # Total size comes from the type itself rather than recomputing.
-        total_size = self._get_type_size_bits(pc_type)
 
         elements_md = self.module.add_metadata(members)
         return self.module.add_debug_info(
@@ -347,7 +344,7 @@ class DebugInfoBuilder:
             {
                 'tag': ir.DIToken('DW_TAG_structure_type'),
                 'name': pc_type.get_name() if hasattr(pc_type, 'get_name') else 'struct',
-                'size': total_size,
+                'size': layout.allocation_bits,
                 'elements': elements_md,
             },
         )

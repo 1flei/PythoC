@@ -514,7 +514,8 @@ class MetaTemplate:
             argument.arg = parameter_aliases[argument.arg]
         definition = bind_definition(
             syntax, get_all_accessible_symbols(
-                self.definition, names=self.symbol_names), names=names)
+                self.definition, names=self.symbol_names),
+            names=names, copy_syntax=False)
         _PositionAnalyzer(set(parameter_aliases.values())).analyze(
             definition.syntax.body)
         substituter = _ParamSubstituter({parameter_aliases[name]: value
@@ -641,7 +642,7 @@ def _make_template(func, debug_source=True, *, authored=True) -> MetaTemplate:
 
 def _compiler_quote(func):
     """Quote compiler-generated syntax at the point of expansion."""
-    return _make_template(func, authored=False)
+    return _make_template(func, debug_source=False, authored=False)
 
 
 def quote(func=None, *, debug_source=True):

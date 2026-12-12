@@ -387,6 +387,7 @@ def bit_aggregate_layout(
     )
 
 
+@lru_cache(maxsize=1)
 def default_target_triple() -> str:
     triple = binding.get_default_triple()
     if sys.platform == "win32":
@@ -451,25 +452,22 @@ def get_target_machine(triple: Optional[str] = None):
         *_target_machine_cache_key(triple or configured_target_triple()))
 
 
-def _llvm_context(llvm_type):
-    """Find the defining context without expanding recursive named types."""
-    if isinstance(llvm_type, ir.IdentifiedStructType):
-        return llvm_type.context
+def _llvm_storage_type(llvm_type):
+    """Describe a type's storage without names from its LLVM context."""
+    if isinstance(llvm_type, ir.PointerType):
+        # A byte pointee also works with LLVM's typed-pointer parser.
+        return ir.IntType(8).as_pointer(llvm_type.addrspace)
+    if isinstance(llvm_type, ir.BaseStructType):
+        if llvm_type.is_opaque:
+            logger.error(f'Cannot query the storage layout of opaque record {llvm_type}',
+                         node=logger.current_location(), exc_type=TypeError)
+        elements = tuple(_llvm_storage_type(item) for item in llvm_type.elements)
+        return ir.LiteralStructType(elements, packed=llvm_type.packed)
     if isinstance(llvm_type, (ir.ArrayType, ir.VectorType)):
-        return _llvm_context(llvm_type.element)
-    if isinstance(llvm_type, ir.PointerType) and not llvm_type.is_opaque:
-        return _llvm_context(llvm_type.pointee)
-    if isinstance(llvm_type, ir.FunctionType):
-        elements = (llvm_type.return_type, *llvm_type.args)
-    elif isinstance(llvm_type, ir.LiteralStructType):
-        elements = llvm_type.elements
-    else:
-        return None
-    for element in elements:
-        context = _llvm_context(element)
-        if context is not None:
-            return context
-    return None
+        element = _llvm_storage_type(llvm_type.element)
+        if element is not llvm_type.element:
+            return type(llvm_type)(element, llvm_type.count)
+    return llvm_type
 
 
 class TargetLayout:
@@ -492,18 +490,19 @@ class TargetLayout:
         if isinstance(llvm_type, ir.VoidType):
             return TypeLayout.empty()
 
-        context = _llvm_context(llvm_type)
-        if context is None:
-            return self._cached_primitive(llvm_type, storage_size, bit_width)
-        return self._primitive(llvm_type, storage_size, bit_width, context)
+        return self._cached_primitive(_llvm_storage_type(llvm_type), storage_size, bit_width)
 
     @lru_cache(maxsize=1024)
     def _cached_primitive(self, llvm_type, storage_size, bit_width):
-        return self._primitive(llvm_type, storage_size, bit_width, None)
-
-    def _primitive(self, llvm_type, storage_size, bit_width, context):
-        allocation_size = llvm_type.get_abi_size(self.target_data, context)
-        alignment = llvm_type.get_abi_alignment(self.target_data, context)
+        # LLVM only needs the storage type to answer all three ABI queries.
+        with binding.parse_assembly(f'@storage = external global {llvm_type}\n') as module:
+            typ = module.get_global_variable('storage').global_value_type
+            allocation_size = self.target_data.get_abi_size(typ)
+            alignment = self.target_data.get_abi_alignment(typ)
+            offsets = tuple(
+                self.target_data.get_element_offset(typ, index) * 8
+                for index in range(len(llvm_type))
+            ) if isinstance(llvm_type, ir.BaseStructType) else ()
         stored = allocation_size if storage_size is None else storage_size
         return TypeLayout(
             storage_bits=stored * 8,
@@ -511,7 +510,11 @@ class TargetLayout:
             alignment_bits=alignment * 8,
             stride_bits=align_up(allocation_size, alignment) * 8,
             bit_width=bit_width,
+            field_offsets_bits=offsets,
         )
+
+    def element_offset(self, llvm_type: ir.Type, index: int) -> int:
+        return self.primitive(llvm_type).field_offsets_bits[index] // 8
 
     def array(
         self,

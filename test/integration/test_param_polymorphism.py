@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import unittest
 
+import pythoc as pc
 from pythoc import i32, i64, f64, u64, ptr, array, void, compile, param, sizeof
+from pythoc import param as type_parameter
 from pythoc.libc import malloc
 
 
@@ -16,6 +18,24 @@ from pythoc.libc import malloc
 @compile
 def identity(T: param, x: T) -> T:
     return x
+
+
+@compile
+def add_with_imported_parameters(T: 'type_parameter', N: pc.param, x: T) -> T:
+    return x + T(N)
+
+
+def make_increment_with_type_alias():
+    param = i32
+
+    @compile
+    def increment(value: param) -> i32:
+        return value + 1
+
+    return increment
+
+
+increment_with_type_alias = make_increment_with_type_alias()
 
 
 @compile
@@ -157,6 +177,12 @@ class TestParametricPolymorphism(unittest.TestCase):
 
     def test_identity_f64(self):
         self.assertEqual(identity(f64, 3.5), 3.5)
+
+    def test_aliased_and_qualified_parameter_annotations(self):
+        self.assertEqual(add_with_imported_parameters(i32, 2, 40), 42)
+
+    def test_param_name_can_bind_a_runtime_type(self):
+        self.assertEqual(increment_with_type_alias(41), 42)
 
     def test_cast_to(self):
         self.assertEqual(cast_to(i32, 7), 7)

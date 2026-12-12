@@ -993,33 +993,25 @@ def _compile_impl(func_or_class, option_node,
 
     actual_func_name = func.__name__
 
-    # Pre-identify parameters annotated directly with ``param`` so that their
-    # names can be made available during annotation resolution without shadowing
-    # non-parametric parameter names.
-    from ..builtin_entities import param as param_type
+    # Find the marker before evaluating annotations that depend on its value.
+    from ..builtin_entities import param as param_marker
+    from ..type_resolver import TypeResolver, report_type_errors
+    annotations = func.__annotations__
+    args = func_ast.args
+    parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs,
+                  args.vararg, args.kwarg]
     raw_parametric_names = set()
-
-    def _annotation_is_param(ann):
-        if isinstance(ann, str):
-            return ann.strip() == 'param'
-        return ann is param_type
-
-    if hasattr(func, '__annotations__') and func.__annotations__:
-        for name, ann in func.__annotations__.items():
-            if name == 'return':
-                continue
-            if _annotation_is_param(ann):
-                raw_parametric_names.add(name)
-    else:
-        for arg in func_ast.args.args:
-            if arg.annotation is not None and _annotation_is_param(arg.annotation):
+    for arg in parameters:
+        if arg is None:
+            continue
+        annotation = annotations.get(arg.arg, arg.annotation)
+        if annotation is None:
+            continue
+        node = arg.annotation or arg
+        with report_type_errors(node, source=diagnostic_source):
+            binding = TypeResolver.annotation_binding(annotation, user_globals, node)
+            if binding is param_marker:
                 raw_parametric_names.add(arg.arg)
-        if func_ast.args.vararg is not None and func_ast.args.vararg.annotation is not None:
-            if _annotation_is_param(func_ast.args.vararg.annotation):
-                raw_parametric_names.add(func_ast.args.vararg.arg)
-        if func_ast.args.kwarg is not None and func_ast.args.kwarg.annotation is not None:
-            if _annotation_is_param(func_ast.args.kwarg.annotation):
-                raw_parametric_names.add(func_ast.args.kwarg.arg)
 
     # --- Parametric polymorphism: functions with ``param`` parameters are
     # desugared into a factory.  Resolve their annotations lazily at
@@ -1093,7 +1085,6 @@ def _compile_impl(func_or_class, option_node,
     with logger.at_node(func_ast, source=diagnostic_source):
         param_names = [arg.arg for arg in native_positional_parameters(func_ast)]
 
-        from ..type_resolver import TypeResolver
         from ..registry import FunctionInfo
 
         type_resolver = TypeResolver(compiler.module.context, user_globals=user_globals)

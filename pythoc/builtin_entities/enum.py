@@ -593,6 +593,20 @@ class enum(metaclass=enum_meta):
     Subscript usage (uses default tag width i8):
         E = enum[Variant1: i32, Variant2: None]
     """
+
+    @staticmethod
+    def tag_type(enum_type):
+        """Return the integer type used to store an enum's discriminant."""
+        from ..type_resolver import TypeReference, TypeResolver
+
+        if isinstance(enum_type, TypeReference):
+            resolved = TypeResolver.resolve_type(enum_type, required=False)
+            if resolved is None:
+                return TypeReference('enum.tag_type(E)', {'enum': enum, 'E': enum_type})
+            enum_type = resolved
+        if not isinstance(enum_type, type) or not issubclass(enum_type, EnumType):
+            logger.error('enum.tag_type expects an enum type', node=None, exc_type=TypeError)
+        return enum_type._tag_type
     
     @classmethod
     def handle_subscript(cls, visitor, base, index, node):

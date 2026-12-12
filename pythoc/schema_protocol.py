@@ -153,16 +153,12 @@ def is_schema_type(type_hint: Any) -> bool:
 
 def get_schema_field_types(type_hint: Any) -> List[Any]:
     schema_owner = get_schema_type_owner(type_hint)
-    if schema_owner is None:
-        return []
-    return get_field_layout_types(schema_owner)
+    return list(schema_owner._field_types) if schema_owner is not None else []
 
 
 def get_schema_field_names(type_hint: Any) -> List[Optional[str]]:
     schema_owner = get_schema_type_owner(type_hint)
-    if schema_owner is None:
-        return []
-    return get_field_layout_names(schema_owner)
+    return list(getattr(schema_owner, '_field_names', None) or ())
 
 
 def iter_schema_fields(type_hint: Any) -> List[FieldLayoutEntry]:

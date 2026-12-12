@@ -187,6 +187,8 @@ class ValueRefDispatcher:
                 )
 
         result = callable_protocol.handle_call(self.visitor, func_ref, args, node)
+        if isinstance(result, ValueRef):
+            return result
         from .meta import Fragment
         if isinstance(result, Fragment):
             import copy

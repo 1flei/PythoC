@@ -5,6 +5,7 @@ import unittest
 
 from pythoc import param
 from pythoc.builtin_entities.param import param as param_cls
+from pythoc.registry import get_builtin_entity
 
 
 class TestParamType(unittest.TestCase):
@@ -12,6 +13,10 @@ class TestParamType(unittest.TestCase):
 
     def test_exported_from_pythoc(self):
         self.assertIs(param, param_cls)
+
+    def test_requires_a_binding_in_the_user_namespace(self):
+        self.assertIsNone(get_builtin_entity('param'))
+        self.assertIsNone(get_builtin_entity('Param'))
 
     def test_is_param_type(self):
         self.assertTrue(param.is_param_type())

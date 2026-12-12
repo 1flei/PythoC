@@ -2,6 +2,21 @@ from __future__ import annotations
 
 from pythoc import *
 from pythoc.libc.stdio import printf
+from pythoc.type_resolver import TypeReference
+
+
+LaterTag = enum.tag_type(TypeReference('LaterEnum', globals()))
+
+
+@compile
+def forward_tag(value: LaterTag) -> LaterTag:
+    return value
+
+
+@enum(i16)
+class LaterEnum:
+    Present = 320
+
 
 # Test 1: Simple enum with only bare tags (no payload) -> should be just inttype
 # Use None annotation for no-payload variants
@@ -32,6 +47,7 @@ class Explicit:
     First = 100
     Second: i32 = 200
     Third: f64
+    tag_type = 222
 
 @compile
 def test_bare_tags_only() -> i32:
@@ -150,6 +166,10 @@ def test_tag_type_sizes() -> i32:
     # Just verify we can create and use them
     # Dummy payload for void variant
     c: Color = Color(Color.Red)
+    tag: enum.tag_type(Explicit) = enum.tag_type(Explicit)(Explicit.tag_type)
+    tag_address: ptr[enum.tag_type(Explicit)] = ptr(tag)
+    if sizeof(enum.tag_type(Explicit)) != 8 or tag_address[0] != 222:
+        return 1
     
     printf("PASS: tag type sizes\n")
     return 0
@@ -272,6 +292,9 @@ def main() -> i32:
     return 0
 
 if __name__ == "__main__":
+    assert enum.tag_type(Explicit) is i64
+    assert Explicit.tag_type == 222
+    assert forward_tag(320) == 320
     result = main()
     assert result == 0, f"Enum tests failed with code {result}"
     print("All enum tests passed!")

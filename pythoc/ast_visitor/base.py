@@ -599,18 +599,18 @@ class LLVMIRVisitor(ast.NodeVisitor):
             return result
         cf = self._get_cf_builder()
         if (cf is None
-                or not self._is_linear_type(result.type_hint)
                 or result.is_undefined_pcvalue()
                 or result.linear_owner_id is not None):
+            return result
+        # An indirect place borrows memory. Calls may instead return an owned
+        # result in scratch storage, and a named place can refer to a local.
+        if not result.var_name and result.has_place() and not isinstance(node, ast.Call):
+            return result
+        if not self._is_linear_type(result.type_hint):
             return result
         if result.var_name:
             variable = self.lookup_variable(result.var_name, node)
             result.linear_owner_id = variable.var_id
-            return result
-        # An indirect place is a borrowed view of memory, not a newly
-        # produced value. Calls may materialize owned results in scratch
-        # storage, so they still acquire an owner even when address-backed.
-        if result.has_place() and not isinstance(node, ast.Call):
             return result
         from ..registry import _get_next_var_id
         owner_id = _get_next_var_id()

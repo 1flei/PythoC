@@ -120,10 +120,12 @@ def _global_aliases(syntax, globals_, protected, names):
     return aliases, values
 
 
-def bind_definition(syntax, globals_, references=None, *, names=None):
-    """Rename accesses to original bindings; never snapshot their values."""
+def bind_definition(syntax, globals_, references=None, *, names=None,
+                    copy_syntax=True):
+    """Rename accesses to original bindings, copying borrowed syntax by default."""
     from ..type_resolver import TypeResolver
-    syntax = copy.deepcopy(syntax)
+    if copy_syntax:
+        syntax = copy.deepcopy(syntax)
     for parameter in _parameters(syntax.args):
         parameter.annotation = TypeResolver.annotation_expression(
             parameter.annotation)
@@ -151,14 +153,18 @@ def bind_definition(syntax, globals_, references=None, *, names=None):
         prepared.returns = renamer.visit(prepared.returns)
     _attach_symbols(prepared, global_names, global_values)
     globals_.update(global_values)
-    used = {node.id for node in ast.walk(prepared)
-            if isinstance(node, ast.Name)}
-    used.update(node.name for node in ast.walk(prepared)
-                if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name)
-    used.update(node.rest for node in ast.walk(prepared)
-                if isinstance(node, ast.MatchMapping) and node.rest)
-    capture_names = {alias: name for name, alias in captures.items()
-                     if alias in used}
+    capture_names = {}
+    if captures:
+        used = set()
+        for node in ast.walk(prepared):
+            if isinstance(node, ast.Name):
+                used.add(node.id)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                used.add(node.name)
+            elif isinstance(node, ast.MatchMapping):
+                used.add(node.rest)
+        capture_names = {alias: name for name, alias in captures.items()
+                         if alias in used}
     return BoundDefinition(
         prepared, globals_,
         {alias: references[name] for alias, name in capture_names.items()},

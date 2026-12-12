@@ -4,6 +4,7 @@ import ast
 from collections import ChainMap
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import lru_cache
 import inspect
 import keyword
 import symtable
@@ -188,6 +189,25 @@ class TypeResolver:
     def annotation_expression(annotation):
         """Expose names in quoted annotations before binding or evaluation."""
         return TypeResolver._annotation_expression(annotation, annotation)
+
+    @staticmethod
+    def annotation_binding(annotation, namespace, node):
+        """Read a captured name or dotted binding without evaluating an annotation."""
+        expression = TypeResolver._annotation_expression(annotation, node)
+        if not isinstance(expression, ast.AST):
+            return expression
+
+        attributes = []
+        while isinstance(expression, ast.Attribute):
+            attributes.append(expression.attr)
+            expression = expression.value
+        if not isinstance(expression, ast.Name):
+            return None
+
+        value = namespace.get(expression.id)
+        for attribute in reversed(attributes):
+            value = inspect.getattr_static(value, attribute, None)
+        return value
 
     @staticmethod
     def _annotation_expression(annotation, node):
@@ -529,6 +549,7 @@ class TypeResolver:
             del frame
 
     @staticmethod
+    @lru_cache(maxsize=4096)
     def expression_names(expression):
         names = set()
         for node in ast.walk(TypeResolver._dependency_tree(expression)):
@@ -539,7 +560,7 @@ class TypeResolver:
                     names.update(TypeResolver.expression_names(node.value))
                 except SyntaxError:
                     pass
-        return names
+        return frozenset(names)
 
     @staticmethod
     def reference_key(value):
@@ -568,6 +589,12 @@ class TypeResolver:
     @staticmethod
     def _missing_expression_names(expression, namespace, *, registry=True):
         """Check immediate dependencies before executing any annotation code."""
+        return [name for name in TypeResolver._immediate_expression_names(expression)
+                if TypeResolver._lookup_name(namespace, name, registry=registry) is _MISSING]
+
+    @staticmethod
+    @lru_cache(maxsize=4096)
+    def _immediate_expression_names(expression):
         tree = TypeResolver._dependency_tree(expression)
         node = tree.body
         while isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -576,9 +603,7 @@ class TypeResolver:
             node = tree.body
         symbols = symtable.symtable(
             ast.unparse(tree), '<annotation>', 'eval').get_symbols()
-        return [symbol.get_name() for symbol in symbols
-                if symbol.is_referenced() and TypeResolver._lookup_name(
-                    namespace, symbol.get_name(), registry=registry) is _MISSING]
+        return tuple(symbol.get_name() for symbol in symbols if symbol.is_referenced())
 
     @staticmethod
     def _reference_namespace(expression, namespace):

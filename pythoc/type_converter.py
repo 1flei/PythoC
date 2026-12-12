@@ -173,14 +173,13 @@ class TypeConverter:
         # A qualifier can wrap a refinement. Decide the semantic relation
         # before the LLVM fast path or storage qualifier erasure.
         from .type_descriptor import can_convert, conversion_message, format_type
-        target_is_refined = getattr(stripped_target, '_is_refined', False)
-        if target_is_refined and not can_convert(
-                value.type_hint, target_type, mode='explicit', value=value):
-            logger.error(f"Cannot directly convert from {format_type(value.type_hint)} "
-                f"to refined type {format_type(target_type)}. "
-                f"Refined types must be constructed using assume() or refine().",
-                node, exc_type=TypeError)
         if not can_convert(value.type_hint, target_type, mode='explicit', value=value):
+            if getattr(stripped_target, '_is_refined', False):
+                logger.error(
+                    f"Cannot directly convert from {format_type(value.type_hint)} "
+                    f"to refined type {format_type(target_type)}. "
+                    "Refined types must be constructed using assume() or refine().",
+                    node, exc_type=TypeError)
             logger.error(conversion_message(value.type_hint, target_type, value, mode='explicit'),
                          node=node, exc_type=TypeError)
         

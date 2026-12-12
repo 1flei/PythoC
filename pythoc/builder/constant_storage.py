@@ -10,7 +10,7 @@ class ConstantImageError(ValueError):
     pass
 
 
-def _write_constant(value, offset, image, relocations, layout, order, context):
+def _write_constant(value, offset, image, relocations, layout, order):
     typ = value.type
     if isinstance(value, (ir.GlobalValue, ir.FormattedConstant)):
         if not isinstance(typ, (ir.PointerType, ir.IntType)):
@@ -40,12 +40,12 @@ def _write_constant(value, offset, image, relocations, layout, order, context):
             raise ConstantImageError('the constant uses packed integer vector lanes')
         for index, element in enumerate(payload):
             _write_constant(element, offset + index * element_layout.stride,
-                            image, relocations, layout, order, context)
+                            image, relocations, layout, order)
     elif isinstance(typ, ir.BaseStructType):
         for index, element in enumerate(payload):
-            field_offset = typ.get_element_offset(layout.target_data, index, context)
+            field_offset = layout.element_offset(typ, index)
             _write_constant(element, offset + field_offset, image, relocations,
-                            layout, order, context)
+                            layout, order)
     else:
         raise ConstantImageError(f'unsupported constant storage type {typ}')
 
@@ -57,7 +57,7 @@ def _carrier_value(typ, image, order):
     return ir.Constant(typ, [ir.Constant(typ.element, value) for value in image])
 
 
-def union_storage_constant(storage_type, member, context):
+def union_storage_constant(storage_type, member):
     """Place one alternative at its union offset and zero the remaining bytes."""
     layout = get_target_layout()
     order = 'big' if str(layout.target_data).startswith('E') else 'little'
@@ -71,7 +71,7 @@ def union_storage_constant(storage_type, member, context):
         raise ConstantImageError('the active member is larger than union storage')
     image = bytearray(size)
     relocations = {}
-    _write_constant(member, 0, image, relocations, layout, order, context)
+    _write_constant(member, 0, image, relocations, layout, order)
     values = [
         _carrier_value(carrier, image[offset:offset + stride], order)
         for offset in range(0, size, stride)

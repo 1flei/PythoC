@@ -49,7 +49,7 @@ def union_value(builder, pc_type, member, name, node, context, constant_only):
     storage = pc_type.get_llvm_type(context)
     if is_link_time_constant(member):
         try:
-            return union_storage_constant(storage, member, context)
+            return union_storage_constant(storage, member)
         except ConstantImageError as error:
             if constant_only:
                 logger.error(f"Union initializer for {name!r}: {error}",

@@ -62,7 +62,6 @@ def _address_congruence(pointer, target):
     if not isinstance(pointer, (ir.GEPInstr, floating.ConstantAddress)):
         return (1, 0), None
 
-    from ..target_layout import _llvm_context
     (modulus, displacement), projected = _address_congruence(pointer.pointer, target)
     current = pointer.source_etype
     step, offset = 0, 0
@@ -79,9 +78,7 @@ def _address_congruence(pointer, target):
             if projected is None:
                 projected = target.primitive(pointer.source_etype).alignment, 0
             member = index.constant
-            offset += current.get_element_offset(
-                target.target_data, member, _llvm_context(current),
-            )
+            offset += target.element_offset(current, member)
             current = current.elements[member]
     if projected is not None:
         projected = gcd(projected[0], step), projected[1] + offset

@@ -396,7 +396,7 @@ def strip_qualifiers(pc_type):
     from .logger import logger
     from .type_resolver import TypeResolver
 
-    seen = set()
+    seen = None
     while True:
         resolved = TypeResolver.resolve_type(pc_type, required=False)
         if resolved is not None:
@@ -404,6 +404,8 @@ def strip_qualifiers(pc_type):
         inner = getattr(pc_type, 'qualified_type', None)
         if inner is None or getattr(pc_type, '_is_refined', False):
             return pc_type
+        if seen is None:
+            seen = set()
         if pc_type in seen:
             logger.error(f'Cyclic type qualifier: {pc_type.__name__}',
                          node=None, exc_type=TypeError)

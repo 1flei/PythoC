@@ -65,6 +65,10 @@ class BuiltinEntityMeta(ABCMeta):
         if namespace.get('_pc_specialized', False):
             return cls
 
+        # The compile-time parameter marker is only visible through imports.
+        if namespace.get('_is_param', False):
+            return cls
+
         # Only register concrete classes
         if (not name.startswith('_') and
             name not in ['BuiltinEntity', 'BuiltinType', 'BuiltinFunction', 'PythonType'] and
