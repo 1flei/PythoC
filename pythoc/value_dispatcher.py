@@ -697,6 +697,25 @@ class ValueRefDispatcher:
             exc_type=TypeError,
         )
 
+    def visit_subscript(self, base: ValueRef, node: ast.Subscript):
+        def index_expression():
+            return self.visitor.visit_rvalue_expression(node.slice)
+
+        subject = base.get_python_value() if base.is_python_value() else None
+        if (not isinstance(node.slice, ast.Constant) and isinstance(subject, type)
+                and getattr(subject, '_subscript_has_extents', False)):
+            from .ast_visitor.control_flow_builder import capture_constant_expression
+            from .literal_protocol import materialize_constant_carrier
+
+            index, constants = capture_constant_expression(self.visitor, index_expression)
+            if constants is None:
+                logger.error('Type extent requires a compile-time constant expression',
+                             node=node.slice, exc_type=TypeError)
+            index = materialize_constant_carrier(index, constants)
+        else:
+            index = index_expression()
+        return self.handle_subscript(base, index, node)
+
     def handle_subscript(self, base: ValueRef, index: ValueRef, node: ast.Subscript) -> ValueRef:
         """Dispatch a subscript through the subscript protocol."""
         base, subscript_protocol = self._resolve_subscript_protocol(base, node)

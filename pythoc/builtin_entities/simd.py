@@ -91,6 +91,7 @@ def _vector_pointer(visitor, arg, simd_type, fn_name, node):
 class simd(BuiltinType):
     """simd[T, N]: an LLVM vector register value."""
 
+    _subscript_has_extents = True
     _is_signed = False
     element_type = None
     lanes = None

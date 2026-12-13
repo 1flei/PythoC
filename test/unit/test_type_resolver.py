@@ -36,6 +36,24 @@ class TestTypeResolver(unittest.TestCase):
         
         result = self.resolver.parse_annotation("f64")
         self.assertEqual(result, f64)
+
+    def test_pure_annotation_reuse_tracks_quoted_name_bindings(self):
+        namespace = self.resolver.user_globals
+        namespace['Element'] = i32
+        first = self.resolver.parse_annotation("array[ptr['Element'], 2]", defer_unresolved=True)
+        second = self.resolver.parse_annotation("array[ptr['Element'], 2]", defer_unresolved=True)
+        self.assertIs(first, second)
+
+        namespace['Element'] = i64
+        third = self.resolver.parse_annotation("array[ptr['Element'], 2]", defer_unresolved=True)
+        self.assertIs(first.element_type.pointee_type, i32)
+        self.assertIs(third.element_type.pointee_type, i64)
+
+    def test_annotation_calls_are_evaluated_on_each_use(self):
+        results = iter((i32, i64))
+        self.resolver.user_globals['next_type'] = lambda: next(results)
+        self.assertIs(self.resolver.parse_annotation("next_type()", defer_unresolved=True), i32)
+        self.assertIs(self.resolver.parse_annotation("next_type()", defer_unresolved=True), i64)
     
     def test_parse_simple_type_from_ast_name(self):
         """Test parsing simple type from AST Name node"""

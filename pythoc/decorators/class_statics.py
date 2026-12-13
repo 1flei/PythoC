@@ -254,14 +254,12 @@ def _register_static_definition(owner, member, pc_type, initializer, node, *, st
 
 
 def _native_member_address(visitor, owner, name, pc_type, spec, node):
-    from ..ir_helpers import declare_native_global, is_thread_local
+    from ..ir_helpers import declare_typed_global, is_thread_local
 
     symbol = _static_symbol(owner, name)
     module = visitor.module
-    llvm_type = pc_type.get_llvm_type(module.context)
-    value, _ = declare_native_global(module, llvm_type, symbol,
-                                    is_thread_local(pc_type), node,
-                                    visibility=spec.visibility)
+    value, _ = declare_typed_global(module, pc_type, symbol, is_thread_local(pc_type),
+                                    node, visibility=spec.visibility)
     return value
 
 
@@ -279,6 +277,7 @@ def _static_initializer_visitor(compiler, group_key, namespace=None):
 
 
 def _native_static_initializer(visitor, name, pc_type, seed, node):
+    from ..ir_helpers import strip_qualifiers
     from ..literal_protocol import wrap_literal_result
 
     if seed is _NO_INIT:
@@ -303,9 +302,16 @@ def _native_static_initializer(visitor, name, pc_type, seed, node):
             visitor.current_group_key, namespace)
         expression_visitor = _static_initializer_visitor(
             visitor.compiler, visitor.current_group_key, namespace)
+        target = strip_qualifiers(pc_type)
+
+        def evaluate():
+            if (getattr(target, '_field_types', None) is not None
+                    or getattr(target, 'dimensions', None) is not None):
+                return expression_visitor.visit_static_initializer(node.body)
+            return expression_visitor._visit_expression_path(node.body, rvalue=True)
+
         return expression_visitor.type_converter.lower_static_initializer(
-            pc_type, name, node.body,
-            evaluate=lambda: expression_visitor._visit_expression_path(node.body, rvalue=True),
+            pc_type, name, node.body, evaluate=evaluate,
         )
 
 

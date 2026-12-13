@@ -44,7 +44,10 @@ def _is_class_callable(member) -> bool:
 
 def _read_class_source(source_cls):
     try:
-        from ..utils.inspect_utils import get_object_sourcelines
+        from ..utils.inspect_utils import get_indexed_class_ast, get_object_sourcelines
+        class_ast, filename = get_indexed_class_ast(inspect.unwrap(source_cls))
+        if class_ast is not None:
+            return class_ast, (filename, 0)
         lines, start_line = get_object_sourcelines(source_cls)
         filename = inspect.getfile(source_cls)
     except (OSError, TypeError):

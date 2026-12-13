@@ -9,9 +9,10 @@ a CompileTimeOnlyError.
 from typing import Any, List, Optional
 
 from .abstract import AbstractBuilder
+from .llvm_constants import LLVMConstantOperations
 
 
-class CompileTimeOnlyError(Exception):
+class CompileTimeOnlyError(TypeError):
     """Raised when runtime IR generation is attempted in compile-time context.
     
     This error indicates that an expression in a type annotation or other
@@ -20,7 +21,7 @@ class CompileTimeOnlyError(Exception):
     pass
 
 
-class NullBuilder(AbstractBuilder):
+class NullBuilder(LLVMConstantOperations, AbstractBuilder):
     """No-op builder for compile-time evaluation.
     
     This builder raises CompileTimeOnlyError for any IR-generating operation.
@@ -47,94 +48,103 @@ class NullBuilder(AbstractBuilder):
             f"This expression requires runtime IR generation."
         )
     
+    def _evaluate(self, operation, *operands, **kwargs):
+        result = self.fold_constant(operation, operands, kwargs)
+        if result is None:
+            self._raise_error(operation)
+        return result
+
     # ========== Arithmetic Operations ==========
     
     def add(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("add")
+        return self._evaluate("add", lhs, rhs)
     
     def sub(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("sub")
+        return self._evaluate("sub", lhs, rhs)
     
     def mul(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("mul")
+        return self._evaluate("mul", lhs, rhs)
     
     def sdiv(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("sdiv")
+        return self._evaluate("sdiv", lhs, rhs)
     
     def udiv(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("udiv")
+        return self._evaluate("udiv", lhs, rhs)
     
     def srem(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("srem")
+        return self._evaluate("srem", lhs, rhs)
     
     def urem(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("urem")
+        return self._evaluate("urem", lhs, rhs)
     
     def fadd(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("fadd")
+        return self._evaluate("fadd", lhs, rhs)
     
     def fsub(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("fsub")
+        return self._evaluate("fsub", lhs, rhs)
     
     def fmul(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("fmul")
+        return self._evaluate("fmul", lhs, rhs)
     
     def fdiv(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("fdiv")
+        return self._evaluate("fdiv", lhs, rhs)
     
+    def frem(self, lhs: Any, rhs: Any, name: str = "") -> Any:
+        return self._evaluate("frem", lhs, rhs)
+
     # ========== Bitwise Operations ==========
     
     def and_(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("and")
+        return self._evaluate("and_", lhs, rhs)
     
     def or_(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("or")
+        return self._evaluate("or_", lhs, rhs)
     
     def xor(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("xor")
+        return self._evaluate("xor", lhs, rhs)
     
     def shl(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("shl")
+        return self._evaluate("shl", lhs, rhs)
     
     def ashr(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("ashr")
+        return self._evaluate("ashr", lhs, rhs)
     
     def lshr(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("lshr")
+        return self._evaluate("lshr", lhs, rhs)
 
     # ========== Checked Arithmetic (LLVM intrinsics) ==========
 
     def sadd_with_overflow(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("sadd_with_overflow")
+        return self._evaluate("sadd_with_overflow", lhs, rhs)
 
     def ssub_with_overflow(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("ssub_with_overflow")
+        return self._evaluate("ssub_with_overflow", lhs, rhs)
 
     def smul_with_overflow(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("smul_with_overflow")
+        return self._evaluate("smul_with_overflow", lhs, rhs)
 
     def uadd_with_overflow(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("uadd_with_overflow")
+        return self._evaluate("uadd_with_overflow", lhs, rhs)
 
     def usub_with_overflow(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("usub_with_overflow")
+        return self._evaluate("usub_with_overflow", lhs, rhs)
 
     def umul_with_overflow(self, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("umul_with_overflow")
+        return self._evaluate("umul_with_overflow", lhs, rhs)
 
     # ========== Comparison Operations ==========
     
     def icmp_signed(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("icmp_signed")
+        return self._evaluate("icmp_signed", op, lhs, rhs)
     
     def icmp_unsigned(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("icmp_unsigned")
+        return self._evaluate("icmp_unsigned", op, lhs, rhs)
     
     def fcmp_ordered(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("fcmp_ordered")
+        return self._evaluate("fcmp_ordered", op, lhs, rhs)
     
     def fcmp_unordered(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("fcmp_unordered")
+        return self._evaluate("fcmp_unordered", op, lhs, rhs)
     
     # ========== Memory Operations ==========
     
@@ -148,45 +158,45 @@ class NullBuilder(AbstractBuilder):
         self._raise_error("store")
     
     def gep(self, ptr: Any, indices: List[Any], inbounds: bool = False, name: str = "") -> Any:
-        self._raise_error("gep")
+        return self._evaluate("gep", ptr, indices, inbounds=inbounds)
     
     # ========== Type Conversion ==========
     
     def trunc(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("trunc")
+        return self._evaluate("trunc", value, typ)
     
     def zext(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("zext")
+        return self._evaluate("zext", value, typ)
     
     def sext(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("sext")
+        return self._evaluate("sext", value, typ)
     
     def fptrunc(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("fptrunc")
+        return self._evaluate("fptrunc", value, typ)
     
     def fpext(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("fpext")
+        return self._evaluate("fpext", value, typ)
     
     def fptosi(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("fptosi")
+        return self._evaluate("fptosi", value, typ)
     
     def fptoui(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("fptoui")
+        return self._evaluate("fptoui", value, typ)
     
     def sitofp(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("sitofp")
+        return self._evaluate("sitofp", value, typ)
     
     def uitofp(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("uitofp")
+        return self._evaluate("uitofp", value, typ)
     
     def ptrtoint(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("ptrtoint")
+        return self._evaluate("ptrtoint", value, typ)
     
     def inttoptr(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("inttoptr")
+        return self._evaluate("inttoptr", value, typ)
     
     def bitcast(self, value: Any, typ: Any, name: str = "") -> Any:
-        self._raise_error("bitcast")
+        return self._evaluate("bitcast", value, typ)
     
     # ========== Control Flow ==========
     
@@ -241,14 +251,14 @@ class NullBuilder(AbstractBuilder):
         self._raise_error("phi")
     
     def select(self, cond: Any, lhs: Any, rhs: Any, name: str = "") -> Any:
-        self._raise_error("select")
+        return self._evaluate("select", cond, lhs, rhs)
     
     # ========== Function Calls ==========
     
     def call(self, fn: Any, args: List[Any], name: str = "",
              return_type_hint: Any = None, arg_type_hints: List[Any] = None,
              cconv: Optional[str] = None, *, native_abi=None) -> Any:
-        self._raise_error("call")
+        return self._evaluate("call", fn, args)
     
     def call_inline_asm(self, assembly, constraints, args, *, return_type,
                         side_effect=True, element_types=None, fallthrough=None,
@@ -258,14 +268,17 @@ class NullBuilder(AbstractBuilder):
     # ========== Aggregate Operations ==========
     
     def extract_value(self, agg: Any, idx: Any, name: str = "") -> Any:
-        self._raise_error("extract_value")
+        return self._evaluate("extract_value", agg, idx)
     
     def insert_value(self, agg: Any, value: Any, idx: Any, name: str = "") -> Any:
-        self._raise_error("insert_value")
+        return self._evaluate("insert_value", agg, value, idx)
     
     # ========== Block Management ==========
     # These are allowed in compile-time context (no-op)
     
+    def create_block(self, name):
+        self._raise_error("create_block")
+
     @property
     def block(self) -> Any:
         """Return None - no current block in compile-time context."""
@@ -290,13 +303,13 @@ class NullBuilder(AbstractBuilder):
     # ========== Misc ==========
     
     def neg(self, value: Any, name: str = "") -> Any:
-        self._raise_error("neg")
+        return self._evaluate("neg", value)
     
     def fneg(self, value: Any, name: str = "") -> Any:
-        self._raise_error("fneg")
+        return self._evaluate("fneg", value)
     
     def not_(self, value: Any, name: str = "") -> Any:
-        self._raise_error("not")
+        return self._evaluate("not_", value)
 
     def va_start(self, name: str = "va_list") -> Any:
         self._raise_error("va_start")

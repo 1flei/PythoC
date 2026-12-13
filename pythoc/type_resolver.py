@@ -104,6 +104,34 @@ class _DependencySyntax(ast.NodeTransformer):
 _MISSING = object()
 
 
+@lru_cache(maxsize=4096)
+def _annotation_dependencies(expression):
+    """Find inputs to a pure type-constructor expression."""
+    tree = TypeResolver._dependency_tree(expression).body
+    if not isinstance(tree, ast.Subscript):
+        return None
+    names, constructors = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            constructors.add(node.value.id)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if not node.value.isidentifier():
+                return None
+            names.add(node.value)
+        elif not isinstance(node, (ast.Load, ast.Tuple, ast.Constant)):
+            return None
+    return tuple(sorted(names)), constructors
+
+
+@lru_cache(maxsize=1)
+def _pure_annotation_constructors():
+    from .builtin_entities import array, const, ptr, static, struct
+
+    return array, const, ptr, static, struct
+
+
 class UnresolvedTypeName(NameError):
     """A required type name has no binding yet."""
 
@@ -135,6 +163,7 @@ class TypeResolver:
         self.user_globals = user_globals if user_globals is not None else {}
         self.visitor = visitor
         self._constexpr_visitor = None  # Lazy-created constexpr visitor
+        self._annotations = {}
 
     def _get_constexpr_visitor(self):
         """Get or create a constexpr visitor for type evaluation.
@@ -159,6 +188,7 @@ class TypeResolver:
             annotation, annotation, defer_unresolved=defer_unresolved)
 
     def _parse_annotation(self, annotation, node, *, defer_unresolved=False):
+        inputs = None
         if (defer_unresolved and self.visitor is None
                 and isinstance(annotation, (str, ast.AST))):
             expression = (ast.unparse(annotation)
@@ -167,12 +197,37 @@ class TypeResolver:
                     expression, self.user_globals, registry=False):
                 return TypeReference(expression, TypeResolver._reference_namespace(
                     expression, self.user_globals))
+            inputs = self._annotation_inputs(expression)
+            if inputs is not None:
+                cached = self._annotations.get(expression)
+                if cached is not None and all(a is b for a, b in zip(inputs, cached[0])):
+                    return cached[1]
         if annotation is None:
             return None
         with logger.at_node(node):
             result = self._extract_type_from_valueref(
                 self._evaluate_type_expression(annotation, node))
-            return TypeResolver.bind_type_references(result, self.user_globals)
+            result = TypeResolver.bind_type_references(result, self.user_globals)
+        if inputs is not None:
+            self._annotations[expression] = (inputs, result)
+        return result
+
+    def _annotation_inputs(self, expression):
+        dependencies = _annotation_dependencies(expression)
+        if dependencies is None:
+            return None
+        names, constructors = dependencies
+        pure = _pure_annotation_constructors()
+        inputs = []
+        for name in names:
+            value = self._lookup_name(self.user_globals, name, registry=False)
+            if name in constructors:
+                if not any(value is constructor for constructor in pure):
+                    return None
+            elif not isinstance(value, type) and type(value) is not int:
+                return None
+            inputs.append(value)
+        return inputs
 
     def resolve_annotation(self, annotation, node, *, defer_unresolved=False):
         """Resolve an annotation at a compiler entry with a source node."""
@@ -347,6 +402,14 @@ class TypeResolver:
                     if expression == owner:
                         return self_types[owner]
                 return value
+            if (namespace is not None and expression.isidentifier()
+                    and getattr(namespace, 'type_scope', None) is None
+                    and getattr(namespace, 'type_owner_namespace', None) is None):
+                found, local = local_lookup(expression) if local_lookup else (False, None)
+                known = local if found else TypeResolver._lookup_name(
+                    namespace, expression, registry=False)
+                if _is_type_like(known):
+                    return known
             scope = TypeResolver._reference_namespace(expression, namespace)
             if local_lookup is not None:
                 for name in TypeResolver.expression_names(expression):

@@ -436,26 +436,44 @@ def constant_operation(llvm_type, operation, left, right):
     return fmt.normalize(fmt.encode(left)._binary(right, operation))
 
 
-def _constant_value(value):
+def float_immediate(value):
+    """Read a normalized scalar floating literal, if present."""
+    fmt = format_for_type(value.type)
+    if fmt is None:
+        return None
     if isinstance(value, ir.Constant) and value.constant is None:
-        return format_for_type(value.type).normalize(0)
+        return fmt.normalize(0)
     if (isinstance(value, ir.Constant)
             and isinstance(value.constant, (int, float, FloatValue))):
-        return format_for_type(value.type).normalize(value.constant)
+        return fmt.normalize(value.constant)
     return None
 
 
 def negate(builder, value, name=''):
-    folded = _constant_value(value) if is_float_type(value.type) else None
+    folded = float_immediate(value) if is_float_type(value.type) else None
     return (constant(value.type, -folded) if folded is not None
             else builder.fneg(value, name=name))
 
 
+def _remainder(fmt, left, right):
+    left, right = fmt.encode(left), fmt.encode(right)
+    if left.is_special or right.is_nan or not right:
+        return math.nan
+    if right.is_special or not left:
+        return left
+    a = Fraction(*left.as_integer_ratio())
+    b = Fraction(*right.as_integer_ratio())
+    result = a - int(a / b) * b
+    return result if result else (-0.0 if left.negative else 0.0)
+
+
 def binary(builder, operation, left, right, name='', *, flags=()):
     fmt = format_for_type(left.type)
-    a = _constant_value(left) if fmt is not None else None
-    b = _constant_value(right) if fmt is not None else None
+    a = float_immediate(left) if fmt is not None else None
+    b = float_immediate(right) if fmt is not None else None
     if a is not None and b is not None:
+        if operation == 'frem':
+            return constant(left.type, _remainder(fmt, a, b))
         operations = {'fadd': operator.add, 'fsub': operator.sub,
                       'fmul': operator.mul, 'fdiv': operator.truediv}
         try:
@@ -472,8 +490,8 @@ def binary(builder, operation, left, right, name='', *, flags=()):
 
 def compare(builder, operation, left, right, *, ordered, name='', flags=()):
     fmt = format_for_type(left.type)
-    a = _constant_value(left) if fmt is not None else None
-    b = _constant_value(right) if fmt is not None else None
+    a = float_immediate(left) if fmt is not None else None
+    b = float_immediate(right) if fmt is not None else None
     if a is not None and b is not None:
         operations = {'==': operator.eq, '!=': operator.ne, '<': operator.lt,
                       '<=': operator.le, '>': operator.gt, '>=': operator.ge}
@@ -499,11 +517,11 @@ def convert(builder, value, target, *, source_unsigned=False,
     source_format = format_for_type(value.type)
     target_format = format_for_type(target)
     if target_bool:
-        folded = _constant_value(value)
+        folded = float_immediate(value)
         return (ir.Constant(target, int(bool(folded))) if folded is not None
                 else builder.fcmp_unordered('!=', value, constant(value.type, 0)))
     if source_format is not None:
-        folded = _constant_value(value)
+        folded = float_immediate(value)
         if folded is not None:
             if target_format is not None:
                 return constant(target, folded)
@@ -543,16 +561,6 @@ def intrinsic(module, name, llvm_type):
     return module.declare_intrinsic(name, [llvm_type])
 
 
-_WRAPPING_INT_BINOPS = {
-    'add': operator.add,
-    'sub': operator.sub,
-    'mul': operator.mul,
-    'and_': operator.and_,
-    'or_': operator.or_,
-    'xor': operator.xor,
-}
-
-
 class ConstantAddress(ir.FormattedConstant):
     """A link-time projection that retains its base for alignment checks."""
 
@@ -584,6 +592,8 @@ def fold_pointer_bitcast(value, target):
     if (not is_link_time_constant(value) or not isinstance(value.type, ir.PointerType)
             or not isinstance(target, ir.PointerType) or value.type.addrspace != target.addrspace):
         return None
+    if isinstance(value, ir.Constant) and value.constant is None:
+        return ir.Constant(target, None)
     converted = value.bitcast(target)
     return value if converted is value else ConstantAddress(converted, value)
 
@@ -594,6 +604,8 @@ def fold_pointer_to_integer(value, target):
 
     if not is_link_time_constant(value) or not isinstance(value.type, ir.PointerType):
         return None
+    if isinstance(value, ir.Constant) and value.constant is None:
+        return ir.Constant(target, 0)
     pointer_type = ir.IntType(8).as_pointer(value.type.addrspace)
     width = get_target_layout().primitive(pointer_type).storage_bits
     if target.width == width:
@@ -608,51 +620,4 @@ def integer_immediate(value):
             return value.constant
         if value.constant is None:
             return 0
-    return None
-
-
-def fold_instruction(operation, args, *, inbounds=False):
-    """Fold before a captured builder operation becomes a runtime register."""
-    if operation == 'gep':
-        pointer, indices = args[:2]
-        return fold_gep(pointer, indices, args[2] if len(args) > 2 else inbounds)
-    if operation == 'bitcast':
-        return fold_pointer_bitcast(*args[:2])
-    if operation == 'ptrtoint':
-        return fold_pointer_to_integer(*args[:2])
-    if operation in _WRAPPING_INT_BINOPS:
-        left, right = args[:2]
-        a, b = integer_immediate(left), integer_immediate(right)
-        if left.type == right.type and a is not None and b is not None:
-            value = _WRAPPING_INT_BINOPS[operation](a, b)
-            return ir.Constant(left.type, value & ((1 << left.type.width) - 1))
-    elif operation in ('fadd', 'fsub', 'fmul', 'fdiv'):
-        left, right = args[:2]
-        if (is_float_type(left.type) and _constant_value(left) is not None
-                and _constant_value(right) is not None):
-            return binary(None, operation, left, right)
-    elif operation in ('fcmp_ordered', 'fcmp_unordered'):
-        predicate, left, right = args[:3]
-        if (is_float_type(left.type) and _constant_value(left) is not None
-                and _constant_value(right) is not None):
-            return compare(None, predicate, left, right,
-                           ordered=operation == 'fcmp_ordered')
-    elif operation == 'fneg':
-        value = args[0]
-        if is_float_type(value.type) and _constant_value(value) is not None:
-            return negate(None, value)
-    elif operation in ('fpext', 'fptrunc'):
-        value, target = args[:2]
-        if (is_float_type(value.type) and is_float_type(target)
-                and _constant_value(value) is not None):
-            return convert(None, value, target)
-    elif operation in ('fptosi', 'fptoui'):
-        value, target = args[:2]
-        if is_float_type(value.type) and _constant_value(value) is not None:
-            return convert(None, value, target, target_unsigned=operation == 'fptoui')
-    elif operation in ('sitofp', 'uitofp'):
-        value, target = args[:2]
-        if (is_float_type(target) and isinstance(value, ir.Constant)
-                and isinstance(value.constant, int)):
-            return convert(None, value, target, source_unsigned=operation == 'uitofp')
     return None

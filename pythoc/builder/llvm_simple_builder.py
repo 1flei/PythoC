@@ -15,6 +15,7 @@ from llvmlite.ir.values import _escape_string
 from ..config import config
 
 from .abstract import AbstractBuilder
+from .llvm_constants import LLVMConstantOperations
 from .. import llvm_extensions as floating
 
 
@@ -91,7 +92,7 @@ def _memory_alignment(pointer):
     return gcd(*actual)
 
 
-class LLVMBuilder(AbstractBuilder):
+class LLVMBuilder(LLVMConstantOperations, AbstractBuilder):
     """LLVM IR code generation backend.
     
     Wraps llvmlite's ir.IRBuilder to implement the AbstractBuilder interface.
@@ -168,6 +169,9 @@ class LLVMBuilder(AbstractBuilder):
     def fdiv(self, lhs: Any, rhs: Any, name: str = "") -> Any:
         return floating.binary(self._builder, 'fdiv', lhs, rhs, name=name, flags=self._floating_flags)
     
+    def frem(self, lhs: Any, rhs: Any, name: str = "") -> Any:
+        return floating.binary(self._builder, 'frem', lhs, rhs, name=name, flags=self._floating_flags)
+
     # ========== Bitwise Operations ==========
     
     def and_(self, lhs: Any, rhs: Any, name: str = "") -> Any:
@@ -211,10 +215,10 @@ class LLVMBuilder(AbstractBuilder):
     # ========== Comparison Operations ==========
     
     def icmp_signed(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
-        return self._builder.icmp_signed(op, lhs, rhs, name=name)
+        return self._fold_or_emit('icmp_signed', op, lhs, rhs, name=name)
     
     def icmp_unsigned(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
-        return self._builder.icmp_unsigned(op, lhs, rhs, name=name)
+        return self._fold_or_emit('icmp_unsigned', op, lhs, rhs, name=name)
     
     def fcmp_ordered(self, op: str, lhs: Any, rhs: Any, name: str = "") -> Any:
         return floating.compare(self._builder, op, lhs, rhs, ordered=True, name=name, flags=self._floating_flags)
@@ -324,21 +328,24 @@ class LLVMBuilder(AbstractBuilder):
         )
     
     def gep(self, ptr: Any, indices: List[Any], inbounds: bool = False, name: str = "") -> Any:
-        constant = floating.fold_gep(ptr, indices, inbounds)
-        if constant is not None:
-            return constant
-        return self._builder.gep(ptr, indices, inbounds=inbounds, name=name)
+        return self._fold_or_emit('gep', ptr, indices, inbounds=inbounds, name=name)
     
     # ========== Type Conversion ==========
+
+    def _fold_or_emit(self, operation, *args, **kwargs):
+        constant = self.fold_constant(operation, args, kwargs)
+        if constant is not None:
+            return constant
+        return getattr(self._builder, operation)(*args, **kwargs)
     
     def trunc(self, value: Any, typ: Any, name: str = "") -> Any:
-        return self._builder.trunc(value, typ, name=name)
+        return self._fold_or_emit('trunc', value, typ, name=name)
     
     def zext(self, value: Any, typ: Any, name: str = "") -> Any:
-        return self._builder.zext(value, typ, name=name)
+        return self._fold_or_emit('zext', value, typ, name=name)
     
     def sext(self, value: Any, typ: Any, name: str = "") -> Any:
-        return self._builder.sext(value, typ, name=name)
+        return self._fold_or_emit('sext', value, typ, name=name)
     
     def fptrunc(self, value: Any, typ: Any, name: str = "") -> Any:
         return self._builder.fptrunc(value, typ, name=name)
@@ -359,19 +366,13 @@ class LLVMBuilder(AbstractBuilder):
         return self._builder.uitofp(value, typ, name=name)
     
     def ptrtoint(self, value: Any, typ: Any, name: str = "") -> Any:
-        constant = floating.fold_pointer_to_integer(value, typ)
-        if constant is not None:
-            return constant
-        return self._builder.ptrtoint(value, typ, name=name)
+        return self._fold_or_emit('ptrtoint', value, typ, name=name)
     
     def inttoptr(self, value: Any, typ: Any, name: str = "") -> Any:
-        return self._builder.inttoptr(value, typ, name=name)
+        return self._fold_or_emit('inttoptr', value, typ, name=name)
     
     def bitcast(self, value: Any, typ: Any, name: str = "") -> Any:
-        constant = floating.fold_pointer_bitcast(value, typ)
-        if constant is not None:
-            return constant
-        return self._builder.bitcast(value, typ, name=name)
+        return self._fold_or_emit('bitcast', value, typ, name=name)
     
     # ========== Control Flow ==========
     

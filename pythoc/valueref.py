@@ -37,29 +37,18 @@ def extract_constant_index(index_value: 'ValueRef', node,
         idx = extract_constant_index(index_value, node, "struct subscript")
         field = struct._field_types[idx]
     """
-    if index_value.is_python_value():
-        # PythonType - extract Python object
-        py_obj = index_value.type_hint.get_python_object()
-        if not isinstance(py_obj, int):
-            logger.error(f"{context} index must be an integer, got {type(py_obj).__name__}",
-                         node=node, exc_type=TypeError)
-        return py_obj
-    
-    # LLVM value - must be ir.Constant
-    index_ir = index_value.value
-    if not isinstance(index_ir, ir.Constant):
+    known, raw = index_value.try_get_constant()
+    if not known:
         logger.error(f"{context} index must be a constant, got runtime value",
                      node=node, exc_type=TypeError)
-    
-    # Extract constant value
-    const_val = index_ir.constant
-    if not isinstance(const_val, int):
-        logger.error(
-            f"{context} index must be an integer constant, got {type(const_val).__name__}",
-            node=node, exc_type=TypeError,
-        )
-    
-    return const_val
+    if not isinstance(raw, int):
+        logger.error(f"{context} index must be an integer constant, got {type(raw).__name__}",
+                     node=node, exc_type=TypeError)
+    if index_value.is_python_value():
+        return raw
+
+    from .type_descriptor import integer_value
+    return int(integer_value(index_value.type_hint, raw))
 
 @dataclass(init=False)
 class ValueRef:
@@ -84,12 +73,17 @@ class ValueRef:
     _kind: str
     value: Union[ir.Value, AnyType]  # Changed from ir_value to value
     type_hint: AnyType  # PC type or PythonType (BuiltinEntity subclass)
-    _address: Optional[ir.Value] = None  # Backend place for lvalue operations
-    source_node: Optional[ast.AST] = None  # Source AST node
-    var_name: Optional[str] = None  # Variable name for linear tracking
-    linear_path: Optional[tuple] = None  # Index path for linear tracking
-    linear_owner_id: Optional[int] = None
-    _storage: AnyType = None
+    _address: Optional[ir.Value]  # Backend place for lvalue operations
+    source_node: Optional[ast.AST]  # Source AST node
+    var_name: Optional[str]  # Variable name for linear tracking
+    linear_path: Optional[tuple]  # Index path for linear tracking
+    linear_owner_id: Optional[int]
+    _storage: AnyType
+
+    __slots__ = (
+        '_kind', 'value', 'type_hint', '_address', 'source_node', 'var_name',
+        'linear_path', 'linear_owner_id', '_storage', '__dict__', '__weakref__',
+    )
 
     def __init__(self,
                  kind: str,
@@ -312,20 +306,7 @@ class ValueRef:
                              else linear_owner_id),
         )
 
-        core_fields = {
-            '_kind',
-            'value',
-            'type_hint',
-            '_address',
-            'source_node',
-            'var_name',
-            'linear_path',
-            'linear_owner_id',
-            '_storage',
-        }
-        for attr_name, attr_value in self.__dict__.items():
-            if attr_name not in core_fields:
-                setattr(cloned, attr_name, attr_value)
+        cloned.__dict__.update(self.__dict__)
 
         return cloned
 

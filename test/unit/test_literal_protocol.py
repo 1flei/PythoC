@@ -40,6 +40,19 @@ class _MockVisitor:
 
 
 class TestLiteralProtocol(unittest.TestCase):
+    def test_tuple_carrier_projects_types_only_when_named(self):
+        from pythoc.builtin_entities.pc_tuple import pc_tuple
+        from pythoc.type_id import get_type_id
+
+        value = wrap_value(ir.Constant(ir.IntType(32), 7), kind='value', type_hint=i32)
+        with patch('pythoc.type_id.get_type_id', wraps=get_type_id) as project:
+            carrier = pc_tuple.from_elements([value])
+            self.assertEqual(get_sequence_elements(carrier), [value])
+            project.assert_not_called()
+            self.assertEqual(carrier.__name__, f'pc_tuple[{get_type_id(i32)}]')
+            self.assertEqual(carrier.get_name(), carrier.__name__)
+            project.assert_called_once_with(i32)
+
     def test_iter_literal_value_refs_recurses_mapping_and_sequence(self):
         left = wrap_value(object(), kind="value", type_hint=linear, var_name="left", linear_path=())
         right = wrap_value(object(), kind="value", type_hint=linear, var_name="right", linear_path=(1,))

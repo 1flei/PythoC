@@ -19,6 +19,39 @@ class AbstractBuilder(ABC):
     
     The API mirrors llvmlite's ir.IRBuilder for compatibility.
     """
+
+    @abstractmethod
+    def infer_result_type(self, operation, args, kwargs, *, module=None):
+        """Return the captured result's type, or None for an operation without a value."""
+
+    def can_fold_constant(self, operation, args):
+        """Whether this operation can become constant as its operands become known."""
+        return False
+
+    def fold_constant(self, operation, args, kwargs):
+        """Evaluate a pure operation without emission. Return None if it cannot fold."""
+        return None
+
+    def constant_key(self, value):
+        """Return a hashable key for a known typed value, or None otherwise."""
+        return None
+
+    def constant_condition(self, value):
+        """Read a known branch condition as True or False, or return None."""
+        return None
+
+    def project_storage(self, storage_type, path, indices):
+        """Extend a private slot's member path, or return None if the access may alias."""
+        return None
+
+    def is_link_time_constant(self, value):
+        """Whether this value can initialize static storage."""
+        return False
+
+    @abstractmethod
+    def convert_float(self, value, target, *, source_unsigned=False,
+                      target_unsigned=False, target_bool=False, emitter=None):
+        """Convert to or from float, emitting runtime operations through emitter."""
     
     # ========== Arithmetic Operations ==========
     
@@ -77,6 +110,11 @@ class AbstractBuilder(ABC):
         """Floating-point division."""
         pass
     
+    @abstractmethod
+    def frem(self, lhs: Any, rhs: Any, name: str = "") -> Any:
+        """Floating-point remainder."""
+        pass
+
     # ========== Bitwise Operations ==========
     
     @abstractmethod

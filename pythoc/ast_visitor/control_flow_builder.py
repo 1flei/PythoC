@@ -1,13 +1,13 @@
 """
-Control Flow Builder - Wrapper around LLVMBuilder with CFG tracking and PCIR recording.
+Control Flow Builder - Wrapper around a backend Builder with CFG tracking and PCIR recording.
 
 Design (PCIR = Per-block Captured IR):
 - During the AST visitor walk (build phase), ALL builder calls are recorded
-  as PCIR instructions. No LLVM IR is emitted.
+  as PCIR instructions. No backend instructions are emitted.
 - Control-flow methods (branch, cbranch, ret, etc.) update CFG state AND
   record PCIR instructions.
-- create_block() returns SentinelBlock placeholders (not real ir.Block).
-- After the CFG is fully built, emit_ir() replays PCIR to produce real LLVM IR.
+- create_block() returns SentinelBlock placeholders.
+- After the CFG is fully built, emit_ir() replays PCIR to emit backend instructions.
 
 Key benefits:
 - Full separation of CFG construction from IR emission
@@ -31,12 +31,12 @@ from ..logger import logger
 from ..source import ast_location
 from .pcir import (
     VReg, VRegPhi, VRegSwitch, SentinelBlock, PCIRInst,
-    fold_instruction, infer_result_type, resolve_arg,
+    resolve_arg,
 )
 
 if TYPE_CHECKING:
     from .base import LLVMIRVisitor
-    from ..builder import LLVMBuilder
+    from ..builder import AbstractBuilder
 
 
 class _TerminatedExpression(Exception):
@@ -76,19 +76,44 @@ class PendingGoto:
             self.emitted_to_depth = self.goto_scope_depth + 1
 
 
+def capture_constant_expression(visitor, lower):
+    """Lower an expression in an isolated CFG and read its pure value facts."""
+    from .constant_propagation import constant_region_values
+
+    parent = visitor.builder
+    enclosing = visitor._get_cf_builder()
+    capture = ControlFlowBuilder(enclosing._real_builder if enclosing else parent, visitor)
+    if enclosing:
+        # A block address in a constant expression still names an enclosing block.
+        capture._block_address_symbols = enclosing._block_address_symbols
+    visitor.builder = capture
+    try:
+        value = lower()
+    finally:
+        visitor.builder = parent
+
+    constants = constant_region_values(capture._real_builder, capture.cfg, capture.current_block_id)
+    if constants is not None and enclosing:
+        enclosing._block_address_sites.extend(
+            (enclosing.current_block_id, name, node)
+            for _, name, node in capture._block_address_sites
+        )
+    return value, constants
+
+
 class ControlFlowBuilder:
-    """Wrapper around LLVMBuilder with CFG tracking and PCIR recording.
+    """Wrapper around a backend Builder with CFG tracking and PCIR recording.
 
     Build phase (before finalize()):
     - __getattr__ returns a recorder function that creates PCIRInst + VReg
     - Control-flow methods update CFG state AND record PCIR
     - create_block() returns SentinelBlock placeholders
-    - No real LLVM IR is emitted
+    - No backend instructions are emitted
 
     Replay phase (emit_ir()):
-    - Creates real ir.Blocks for each CFG block
+    - Creates backend blocks for each CFG block
     - Replays PCIR instructions block by block
-    - Resolves VRegs to actual ir.Values
+    - Resolves VRegs to backend values
     - Patches unterminated blocks
 
     Usage:
@@ -96,10 +121,10 @@ class ControlFlowBuilder:
         visitor.builder = cf
         # ... visit AST body (records PCIR, builds CFG) ...
         cf.finalize()   # Finalize CFG structure
-        cf.emit_ir()    # Replay PCIR -> actual LLVM IR
+        cf.emit_ir()    # Replay PCIR through the Builder
     """
 
-    def __init__(self, real_builder: "LLVMBuilder", visitor: "LLVMIRVisitor", func_name: str = ""):
+    def __init__(self, real_builder: "AbstractBuilder", visitor: "LLVMIRVisitor", func_name: str = ""):
         self._real_builder = real_builder
         self._visitor = visitor
         self._func_name = func_name or "unknown"
@@ -124,7 +149,7 @@ class ControlFlowBuilder:
         # Current block in CFG
         self._current_block_id = self._entry_block.id
 
-        # Map CFGBlock ID -> SentinelBlock (build phase) or ir.Block (replay phase)
+        # Map CFGBlock ID -> SentinelBlock (build phase) or backend block (replay phase)
         self._block_map: Dict[int, Any] = {}
 
         # Create sentinel for entry block
@@ -185,14 +210,12 @@ class ControlFlowBuilder:
         return lambda *args, **kwargs: self._record_instruction(name, *args, **kwargs)
 
     def _record_instruction(self, op, *args, **kwargs):
-        folded = fold_instruction(op, args, inbounds=kwargs.get('inbounds', False))
+        folded = self._real_builder.fold_constant(op, args, kwargs)
         if folded is not None:
             return folded
-        infer_kwargs = dict(kwargs)
-        module = getattr(self._visitor, 'module', None)
-        if module is not None:
-            infer_kwargs['_module_context'] = module.context
-        result_type = infer_result_type(op, args, infer_kwargs)
+        result_type = self._real_builder.infer_result_type(
+            op, args, kwargs, module=getattr(self._visitor, 'module', None),
+        )
         result = None if result_type is None else VReg(result_type, id=self._alloc_vreg_id())
         self._append_pcir(PCIRInst(op, args, kwargs, result))
         return result
@@ -214,6 +237,12 @@ class ControlFlowBuilder:
 
     def vector_value(self, pc_type, lanes, context):
         return self._real_builder.vector_value(pc_type, lanes, context, emitter=self)
+
+    def is_link_time_constant(self, value):
+        return self._real_builder.is_link_time_constant(value)
+
+    def convert_float(self, value, target, **options):
+        return self._real_builder.convert_float(value, target, emitter=self, **options)
 
     def _append_pcir(self, inst: PCIRInst):
         """Append a PCIR instruction to the current block.
@@ -537,13 +566,7 @@ class ControlFlowBuilder:
         return vphi
 
     def select(self, cond, lhs, rhs, name: str = ""):
-        """Record a select instruction."""
-        result_type = infer_result_type('select', (cond, lhs, rhs), {'name': name})
-        vreg = VReg(result_type, id=self._alloc_vreg_id()) if result_type else None
-
-        self._append_pcir(PCIRInst(op='select', args=(cond, lhs, rhs), kwargs={'name': name}, result=vreg))
-
-        return vreg
+        return self._record_instruction('select', cond, lhs, rhs, name=name)
 
     def add_switch_case(self, switch_instr, value, block):
         """Add a case to a switch instruction.
@@ -853,10 +876,10 @@ class ControlFlowBuilder:
         logger.debug(f"CFG finalized: {self._cfg}")
 
     def emit_ir(self):
-        """Replay PCIR instructions to produce actual LLVM IR.
+        """Replay PCIR instructions through the backend Builder.
 
         Steps:
-        1. Create real ir.Blocks for each CFG block (except entry which exists)
+        1. Create backend blocks for each CFG block (except entry which exists)
         2. Build a mapping from CFG block ID -> real ir.Block
         3. Replay PCIR instructions in control-flow order
         4. Resolve VReg arguments and map results
@@ -898,15 +921,22 @@ class ControlFlowBuilder:
         # block (the one that actually branches to the phi's parent), while
         # branch/switch targets keep resolving to the block's entry real block.
         phi_pred_map = dict(real_block_map)
-        replay = builder.prepare_pcir_replay(self._cfg.blocks.values())
-        for cfg_block in self._cfg.topological_order(include_unreachable=True):
+        from .constant_propagation import propagate_constants
+
+        blocks = self._cfg.topological_order(include_unreachable=True)
+        constants = propagate_constants(builder, self._cfg, blocks)
+        replay = builder.prepare_pcir_replay(blocks)
+        for cfg_block in blocks:
             block_id = cfg_block.id
             if block_id == self._exit_block.id:
                 continue
             builder.position_at_end(real_block_map[block_id])
 
             for inst in cfg_block.pcir:
-                self._replay_inst(inst, real_block_map, phi_nodes, switch_nodes, replay)
+                if inst.result in constants:
+                    inst.result.set_resolved(constants[inst.result])
+                else:
+                    self._replay_inst(inst, real_block_map, phi_nodes, switch_nodes, replay)
 
             phi_pred_map[block_id] = builder.block
 

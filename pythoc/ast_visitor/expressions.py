@@ -20,6 +20,8 @@ from ..builtin_entities import (
     is_signed_int,
 )
 from ..builtin_entities import bool as pc_bool
+from ..builtin_entities.python_type import PythonType
+from ..builtin_entities.pc_tuple import pc_tuple
 from ..logger import logger
 from ..literal_protocol import wrap_literal_result
 from .pcir import merge_values
@@ -40,8 +42,6 @@ class ExpressionsMixin:
                         self._wrap_python_name_binding(
                             symbol.name, symbol.value, node, source='definition_symbol'))
         if var_info:
-            from ..builtin_entities.python_type import PythonType
-
             type_hint = var_info.type_hint
             if var_info.value_ref is not None:
                 return self._bind_name_reference(var_info, node.id)
@@ -75,12 +75,8 @@ class ExpressionsMixin:
 
     def visit_Constant(self, node: ast.Constant):
         """Handle constant values - return as Python values for lazy conversion"""
-
-        from ..builtin_entities.python_type import PythonType
-        # Wrap constant as Python value with PythonType instance
-        # Conversion to LLVM will happen on-demand via ensure_ir/type_converter
-        python_type_inst = PythonType.wrap(node.value, is_constant=True)
-        return wrap_value(node.value, kind="python", type_hint=python_type_inst)
+        return wrap_value(node.value, kind="python",
+                          type_hint=PythonType.wrap(node.value, is_constant=True))
 
     def visit_BinOp(self, node: ast.BinOp):
         """Handle binary operations through the unified value dispatcher."""
@@ -346,9 +342,6 @@ class ExpressionsMixin:
 
     def visit_Tuple(self, node: ast.Tuple):
         """Handle tuple expressions as pc_tuple literal carriers."""
-        from ..builtin_entities.pc_tuple import pc_tuple
-        from ..builtin_entities.python_type import PythonType
-
         elements = [self.visit_rvalue_expression(elt) for elt in node.elts]
         tuple_type = pc_tuple.from_elements(elements)
         return wrap_value(

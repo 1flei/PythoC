@@ -17,7 +17,7 @@ def definition_properties(target, *, alignment=None, section=None, used=False,
     ):
         logger.error('Native definition alignment must be a positive power of two',
                      node=node, exc_type=ValueError)
-    manager, group, symbol = _definition_target(target, node)
+    manager, group, symbol, _ = _definition_target(target, node)
     properties = (alignment, section, used, target_features)
     manager.register_object_directive(group, 'definition_properties', symbol, properties, node)
 
@@ -60,5 +60,5 @@ def indirect_function(name, resolver, *, linkage=None, visibility=None):
     node = SourceLocation.from_frame(sys._getframe(1))
     linkage = validate_func_linkage(linkage, node)
     visibility = validate_symbol_visibility(visibility, node)
-    manager, group, symbol = _definition_target(resolver, node)
+    manager, group, symbol, _ = _definition_target(resolver, node)
     manager.register_global_alias(group, name, symbol, linkage, visibility, node, indirect=True)

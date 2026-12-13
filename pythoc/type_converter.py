@@ -15,8 +15,10 @@ from .valueref import ValueRef, ensure_ir, wrap_python_constant, wrap_value, get
 from .type_check import is_struct_type, is_enum_type
 from .logger import logger
 from .builtin_entities.base import BuiltinType
+from .builtin_entities.python_type import PythonType
+from .builtin_entities.types import void as _void_type
 from .schema_protocol import get_schema_field_types, is_schema_type
-from .type_descriptor import strip_qualifiers
+from .type_descriptor import can_convert, conversion_message, format_type, same_type, strip_qualifiers
 from . import llvm_extensions as floating
 import ast
 
@@ -166,14 +168,12 @@ class TypeConverter:
         if value.has_place() or value.has_storage():
             from .valueref import read_rvalue
             value = read_rvalue(value, self.builder)
-        from .builtin_entities.python_type import PythonType
         stripped_target = strip_qualifiers(target_type)
         if value.is_python_value() and not isinstance(stripped_target, PythonType):
             _reject_compile_level_callable(value.get_python_value(), node)
         
         # A qualifier can wrap a refinement. Decide the semantic relation
         # before the LLVM fast path or storage qualifier erasure.
-        from .type_descriptor import can_convert, conversion_message, format_type
         if not can_convert(value.type_hint, target_type, mode='explicit', value=value):
             if getattr(stripped_target, '_is_refined', False):
                 logger.error(
@@ -189,11 +189,9 @@ class TypeConverter:
 
         # C-style discard cast: converting any already-evaluated value to void
         # is a no-op; the value's side effects happened before the conversion.
-        from .builtin_entities.types import void as _void_type
         if stripped_target is _void_type:
             return wrap_value(None, kind="python", type_hint=_void_type)
 
-        from .type_descriptor import same_type
         if stripped_source is not None and same_type(stripped_source, stripped_target):
             # Equal PythoC types can still carry different LLVM pointer
             # representations while an identified record is being completed.
@@ -449,7 +447,7 @@ class TypeConverter:
             if isinstance(python_val, int):
                 from .builtin_entities import i64
                 int_val = ir.Constant(i64.get_llvm_type(), python_val)
-                ptr_val = ir.Constant.inttoptr(int_val, llvm_type)
+                ptr_val = self.builder.inttoptr(int_val, llvm_type)
                 return wrap_value(ptr_val, kind="value", type_hint=target_type)
             else:
                 logger.error(f"Cannot promote Python {type(python_val).__name__} to pointer type", node=node, exc_type=TypeError)
@@ -646,23 +644,25 @@ class TypeConverter:
 
     def lower_static_initializer(self, pc_type, name, node, *, evaluate=None):
         """Evaluate and coerce the link-time seed for a static storage definition."""
-        from .ir_helpers import is_link_time_constant
-
         if evaluate is None:
             llvm_type = pc_type.get_llvm_type(self._visitor.module.context)
             return self.create_zero_constant(llvm_type)
 
-        # A constant result can still hide work such as (runtime_call(), 7)[1].
-        blocks = self.builder.cfg.blocks
-        before = sum(len(block.pcir) for block in blocks.values())
-        value = evaluate()
-        seed = None
-        if value is not None:
-            seed = self.try_const_aggregate(value, pc_type, node)
-            if seed is None:
-                seed = ensure_ir(self._visitor.implicit_coercer.coerce(value, pc_type, node))
-        if (not is_link_time_constant(seed)
-                or before != sum(len(block.pcir) for block in blocks.values())):
+        def lower():
+            value = evaluate()
+            if value is None:
+                return None
+            aggregate = self.try_const_aggregate(value, pc_type, node)
+            if aggregate is not None:
+                return aggregate
+            return ensure_ir(self._visitor.implicit_coercer.coerce(value, pc_type, node))
+
+        from .ast_visitor.control_flow_builder import capture_constant_expression
+
+        seed, constants = capture_constant_expression(self._visitor, lower)
+        if constants is not None:
+            seed = constants.get(seed, seed)
+        if constants is None or not self.builder.is_link_time_constant(seed):
             logger.error(f"Static storage '{name}' requires a compile-time constant initializer",
                          node=node)
         return seed
@@ -687,7 +687,6 @@ class TypeConverter:
                          and is_mapping_carrier(carrier))
         if not union_mapping and not is_sequence_carrier(carrier):
             return None
-        from .type_descriptor import can_convert, conversion_message
         resolver = getattr(getattr(self._visitor, 'implicit_coercer', None),
                            '_resolve_lazy_type_name', None)
         if not can_convert(value_ref.type_hint, target_pc_type,
@@ -1005,36 +1004,19 @@ class TypeConverter:
         value_ir = ensure_ir(value)
         target_is_bool = getattr(get_base_type(type_hint), '_is_bool', False)
 
-        # Constant-fold integer conversions so compile-time values like offsetof()
-        # remain constants when assigned to differently-sized fields.
-        # We compute the resulting integer value directly instead of emitting a
-        # cast constexpr (sext/zext/trunc), because newer LLVM versions reject
-        # those constexprs as instruction operands.
-        immediate = floating.integer_immediate(value_ir)
-        if immediate is not None:
-            from .type_descriptor import integer_value
-            v = int(integer_value(value.type_hint, immediate))
-            if target_is_bool:
-                v = int(v != 0)
-            elif source_type.width >= target_type.width or target_is_unsigned:
-                v &= (1 << target_type.width) - 1
-            result = ir.Constant(target_type, v)
-            return wrap_value(result, kind="value", type_hint=type_hint)
-
         if source_type.width < target_type.width:
-            result = (
-                self.builder.zext(value_ir, target_type)
-                if source_is_unsigned
-                else self.builder.sext(value_ir, target_type)
-            )
+            operation = 'zext' if source_is_unsigned else 'sext'
         elif source_type.width > target_type.width:
-            # Special case: converting to bool should use comparison, not truncation
-            # i1/u1 remain integers even though they share bool's LLVM type.
-            if target_is_bool:
-                # Convert to bool: compare != 0
-                result = self.builder.icmp_signed('!=', value_ir, ir.Constant(source_type, 0))
-            else:
-                result = self.builder.trunc(value_ir, target_type)
+            operation = 'trunc'
+        else:
+            operation = None
+
+        if target_is_bool and source_type.width != target_type.width:
+            result = self.builder.icmp_signed(
+                '!=', value_ir, self.create_zero_constant(source_type),
+            )
+        elif operation is not None:
+            result = getattr(self.builder, operation)(value_ir, target_type)
         else:
             result = value_ir
         return wrap_value(result, kind="value", type_hint=type_hint)
@@ -1043,8 +1025,8 @@ class TypeConverter:
         self, value, source_type, target_type, source_is_unsigned,
         target_is_unsigned, type_hint,
     ) -> ValueRef:
-        result = floating.convert(
-            getattr(self._visitor, "builder", None), ensure_ir(value), target_type,
+        result = self.builder.convert_float(
+            ensure_ir(value), target_type,
             source_unsigned=source_is_unsigned)
         return wrap_value(result, kind="value", type_hint=type_hint)
 
@@ -1052,8 +1034,8 @@ class TypeConverter:
         self, value, source_type, target_type, source_is_unsigned,
         target_is_unsigned, type_hint,
     ) -> ValueRef:
-        result = floating.convert(
-            getattr(self._visitor, "builder", None), ensure_ir(value), target_type,
+        result = self.builder.convert_float(
+            ensure_ir(value), target_type,
             target_unsigned=target_is_unsigned,
             target_bool=getattr(get_base_type(type_hint), '_is_bool', False))
         return wrap_value(result, kind="value", type_hint=type_hint)
@@ -1062,8 +1044,7 @@ class TypeConverter:
         self, value, source_type, target_type, source_is_unsigned,
         target_is_unsigned, type_hint,
     ) -> ValueRef:
-        result = floating.convert(getattr(self._visitor, "builder", None),
-                                  ensure_ir(value), target_type)
+        result = self.builder.convert_float(ensure_ir(value), target_type)
         return wrap_value(result, kind="value", type_hint=type_hint)
 
     def _convert_array_value_to_ptr(
@@ -1137,15 +1118,9 @@ class TypeConverter:
     ) -> ValueRef:
         value_ir = ensure_ir(value)
         if getattr(get_base_type(type_hint), '_is_bool', False):
-            if isinstance(value_ir, ir.Constant) and value_ir.constant is None:
-                result = ir.Constant(target_type, 0)
-            else:
-                result = self.builder.icmp_unsigned(
-                    '!=', value_ir, ir.Constant(source_type, None))
-            return wrap_value(result, kind="value", type_hint=type_hint)
-
-        if isinstance(value_ir, ir.Constant) and value_ir.constant is None:
-            result = ir.Constant(target_type, 0)
+            result = self.builder.icmp_unsigned(
+                '!=', value_ir, self.create_zero_constant(source_type),
+            )
         else:
             result = self.builder.ptrtoint(value_ir, target_type)
         return wrap_value(result, kind="value", type_hint=type_hint)
@@ -1159,13 +1134,7 @@ class TypeConverter:
         target_is_unsigned: bool,
         type_hint,
     ) -> ValueRef:
-        value_ir = ensure_ir(value)
-        if isinstance(value_ir, ir.Constant):
-            # Constant integer -> pointer is a constant expression, usable in
-            # static/global initializers (C address constant semantics).
-            result = ir.Constant.inttoptr(value_ir, target_type)
-        else:
-            result = self.builder.inttoptr(value_ir, target_type)
+        result = self.builder.inttoptr(ensure_ir(value), target_type)
         return wrap_value(result, kind="value", type_hint=type_hint)
 
     def to_boolean(self, value: Union[ir.Value, ValueRef]) -> ir.Value:

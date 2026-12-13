@@ -20,8 +20,9 @@ import copy
 import inspect
 from typing import Any, Dict, List, Optional, Sequence, TYPE_CHECKING
 
-from .valueref import ValueRef, wrap_value
+from .valueref import ValueRef, wrap_python_constant, wrap_value
 from .logger import logger
+from .type_descriptor import _callable_type
 
 if TYPE_CHECKING:
     import ast
@@ -208,8 +209,6 @@ def _get_callee_signature(func_ref: ValueRef) -> Optional[Dict[str, Any]]:
 
 def prepare_call_target(func_ref):
     """Bind the explicit receiver of an ordinary inline method."""
-    from .valueref import wrap_python_constant
-
     if not func_ref.is_python_value():
         return func_ref, []
     target = func_ref.get_python_value()
@@ -222,7 +221,6 @@ def prepare_call_target(func_ref):
 def native_fixed_parameters(func_ref, node):
     """Read named physical parameters before evaluating argument expressions."""
     if func_ref.is_python_value():
-        from .type_descriptor import _callable_type
         signature = _callable_type(func_ref.get_python_value(), node, native_only=True)
     else:
         signature = func_ref.get_pc_type()
@@ -236,6 +234,8 @@ def normalize_call_args(func_ref, args, node, *, visitor=None):
     """Bind values without evaluating or inspecting argument expressions."""
     signature = _get_callee_signature(func_ref)
     if signature is None:
+        if not args.keywords:
+            return args
         type_hint = getattr(func_ref, 'type_hint', None)
         py_obj = getattr(type_hint, '_python_object', None)
         compiler_call = (callable(getattr(py_obj, 'handle_call', None))

@@ -15,6 +15,16 @@ if TYPE_CHECKING:
 class PCTupleTypeMeta(type):
     """Metaclass providing tuple-like compile-time interfaces."""
 
+    def __getattribute__(cls, name):
+        if name in ('__name__', '__qualname__') and cls._canonical_name is None:
+            cls.get_name()
+        return super().__getattribute__(name)
+
+    def __repr__(cls):
+        if cls._canonical_name is None:
+            cls.get_name()
+        return super().__repr__()
+
     def __iter__(cls):
         elements = cls._elements if cls._elements else []
         return iter(elements)
@@ -32,7 +42,14 @@ class PCTupleType(metaclass=PCTupleTypeMeta):
 
     @classmethod
     def get_name(cls) -> str:
-        return getattr(cls, '_canonical_name', 'pc_tuple')
+        name = cls._canonical_name
+        if name is None:
+            from ..type_id import get_type_id
+
+            parts = [get_type_id(element.get_pc_type()) for element in cls._elements]
+            name = f"pc_tuple[{', '.join(parts)}]"
+            cls.__name__ = cls.__qualname__ = cls._canonical_name = name
+        return name
 
     @classmethod
     def is_pc_tuple(cls) -> bool:
@@ -61,19 +78,12 @@ class PCTupleType(metaclass=PCTupleTypeMeta):
 
 def create_pc_tuple_type(elements: List['ValueRef']) -> type:
     """Create a pc_tuple type from a list of ValueRefs."""
-    from ..type_id import get_type_id
-
-    field_types = [elem.get_pc_type() for elem in elements]
-    type_parts = [get_type_id(ft) for ft in field_types]
-    canonical_name = f"pc_tuple[{', '.join(type_parts)}]"
-
     return PCTupleTypeMeta(
-        canonical_name,
+        'pc_tuple',
         (PCTupleType,),
         {
-            '_canonical_name': canonical_name,
+            '_canonical_name': None,
             '_elements': elements,
-            '_is_pc_tuple': True,
         },
     )
 

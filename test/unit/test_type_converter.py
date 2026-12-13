@@ -6,6 +6,7 @@ Tests all type conversion scenarios to ensure correctness.
 
 import unittest
 from llvmlite import ir
+from pythoc.builder import LLVMSimpleBuilder
 from pythoc.type_converter import TypeConverter
 from pythoc.valueref import wrap_value, ensure_ir, get_type
 
@@ -25,7 +26,7 @@ class TestTypeConverter(unittest.TestCase):
         class MockVisitor:
             pass
         self.visitor = MockVisitor()
-        self.visitor.builder = self.builder
+        self.visitor.builder = LLVMSimpleBuilder(self.builder)
         self.visitor.module = self.module
         self.converter = TypeConverter(self.visitor)
     
@@ -528,7 +529,7 @@ class TestTypeConverter(unittest.TestCase):
                     self.assertEqual(result.get_constant_value(), 1)
 
     def test_external_float_cast_remains_a_backend_operation(self):
-        from pythoc.llvm_extensions import fold_instruction
+        from pythoc.builder.llvm_constants import fold_instruction
 
         class X87(ir.Type):
             def __str__(self):

@@ -7,12 +7,24 @@ This module contains all the builtin type entities.
 from llvmlite import ir
 from typing import Any, Optional
 import ast
+from functools import lru_cache
 
 from .base import BuiltinType, _get_unified_registry
 from ..valueref import ensure_ir, wrap_value, get_type, get_type_hint
 from ..logger import logger
 
 from ..llvm_extensions import F16, BF16, F32, F64, F128
+
+
+def _specialize_pointer(pointee):
+    class SpecializedPtr(ptr):
+        _pc_specialized = True
+        pointee_type = pointee
+
+    return SpecializedPtr
+
+
+_concrete_pointer = lru_cache(maxsize=1024)(_specialize_pointer)
 
 
 # ============================================================================
@@ -150,6 +162,7 @@ class ptr(BuiltinType):
     ptr is an escape hatch - linear tracking ends at ptr boundary.
     All access through ptr is untracked (p[0] is always inactive).
     """
+    _subscript_has_extents = True
     _size_bytes = 8  # 64-bit pointer
     _is_signed = False
     _is_pointer = True
@@ -513,19 +526,10 @@ class ptr(BuiltinType):
                 # Use tuple unpacking compatible with Python 3.9+
                 inner_type = array[(base_type,) + tuple(remaining_dims)]
         
-        # Create a specialized ptr[T] type
-        class SpecializedPtr(ptr):
-            _pc_specialized = True
-            pointee_type = inner_type
-
-        # A quoted pointee (``ptr["T"]``) deliberately stays a lazy string
-        # here: the registry is mutable over module-execution time (a later
-        # module may register the real class over a placeholder), so binding
-        # at subscript time would bake in a time-of-check answer.  Compile-
-        # time consumers resolve the string with the full layered lookup
-        # (visible namespace snapshot + live globals + registry).
-
-        return SpecializedPtr
+        # Quoted names must acquire their definition scope before sharing a type.
+        if isinstance(inner_type, type):
+            return _concrete_pointer(inner_type)
+        return _specialize_pointer(inner_type)
 
     @classmethod
     def _handle_multidim_subscript(cls, visitor, base, indices, node: ast.Subscript):

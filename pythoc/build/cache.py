@@ -18,6 +18,8 @@ import hashlib
 import os
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
+from ..decorators.alias import _AliasedGlobal
+
 _MISSING = object()
 
 # Bounds for _stable_capture_repr: deep or huge containers fall back to
@@ -62,6 +64,8 @@ def _stable_capture_repr(value: Any, _depth: int = 0) -> Optional[str]:
             items.append((key_repr, val_repr))
         items.sort()
         result = '{' + ','.join(f'{k}:{v}' for k, v in items) + '}'
+    elif isinstance(value, _AliasedGlobal):
+        result = repr(value._capture_key())
     else:
         return None
     if len(result) > _CAPTURE_MAX_LEN:

@@ -9,6 +9,7 @@ from ..source import SourceLocation
 # Array type (exact copy from entities_impl.py)
 class array(BuiltinType):
     """Array type - supports array[T, N] and array[T, N, M, ...] syntax"""
+    _subscript_has_extents = True
     _is_signed = False
     element_type = None  # Element type
     dimensions = None    # Tuple of dimensions (N,) or (N, M, ...)

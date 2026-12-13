@@ -164,7 +164,7 @@ class CompilationContext:
         if backend is not None:
             self._backend = backend
             self._module = backend.get_module()
-            self._builder = backend.get_llvm_builder() if hasattr(backend, 'get_llvm_builder') else None
+            self._builder = backend.get_builder()
         else:
             self._backend = None
             self._module = module

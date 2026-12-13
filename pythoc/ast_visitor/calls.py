@@ -4,6 +4,13 @@ Calls mixin for LLVMIRVisitor
 
 import ast
 
+from ..builtin_entities.defer import defer
+from ..builtin_entities.base import BuiltinType
+from ..builtin_entities.python_type import PythonType
+from ..builtin_entities.types import ptr
+from ..call_normalization import (
+    CallArguments, native_fixed_parameters, normalize_call_args, prepare_call_target,
+)
 from ..logger import logger
 from ..valueref import read_value_carrier
 
@@ -22,10 +29,18 @@ class CallsMixin:
 
     def _visit_call_with_target(self, node, target):
         """Evaluate arguments once, reusing an already resolved callee."""
-        from ..builtin_entities.defer import defer
-        from ..call_normalization import (
-            CallArguments, native_fixed_parameters, normalize_call_args, prepare_call_target,
-        )
+        if len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred):
+            protocol = target.type_hint
+            if type(protocol) is PythonType and target.is_python_value():
+                callee = target.get_python_value()
+                if isinstance(callee, type) and issubclass(callee, BuiltinType):
+                    dispatch = getattr(callee.handle_type_call, '__func__', None)
+                    if (dispatch in (BuiltinType.handle_type_call.__func__,
+                                     ptr.handle_type_call.__func__)
+                            and getattr(callee, '_pc_call_signature', None) is None
+                            and getattr(callee, '_func_info', None) is None):
+                        arg = protocol.evaluate_call_argument(self, node.args[0])
+                        return self.value_dispatcher.handle_call(target, (arg,), node)
         func_ref, positional_args = prepare_call_target(target)
         native_parameters = native_fixed_parameters(func_ref, node)
         # The first argument of defer determines the signature of the captured call.

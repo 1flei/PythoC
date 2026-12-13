@@ -144,11 +144,34 @@ def unwrap_literal_item(item: Any) -> Any:
     return item
 
 
-def extract_subscript_items(items: Any) -> Tuple[Any, ...]:
-    if is_sequence_carrier(items):
-        return tuple(unwrap_literal_item(item) for item in get_sequence_elements(items))
+def _unwrap_extent(item):
+    if isinstance(item, ValueRef) and item.is_python_value():
+        item = item.get_python_value()
+    if is_pc_literal(item) and getattr(item._pc_type, '_is_integer', False):
+        item = item.get_value()
+    if not isinstance(item, ValueRef):
+        return item
 
-    return (items,)
+    from .type_converter import get_base_type
+    from .type_descriptor import integer_value
+
+    pc_type = get_base_type(item.type_hint)
+    if getattr(pc_type, '_is_integer', False):
+        known, value = item.try_get_constant()
+        if known and isinstance(value, int):
+            return integer_value(pc_type, value)
+    return unwrap_literal_item(item)
+
+
+def extract_subscript_items(items: Any, *, has_extents=False) -> Tuple[Any, ...]:
+    if not is_sequence_carrier(items):
+        return (items,)
+
+    elements = get_sequence_elements(items)
+    if has_extents and elements:
+        element_type, *extents = elements
+        return (unwrap_literal_item(element_type), *map(_unwrap_extent, extents))
+    return tuple(unwrap_literal_item(item) for item in elements)
 
 
 def get_multidim_subscript_indices(visitor, index_ref: ValueRef, node) -> Optional[List[ValueRef]]:
@@ -240,6 +263,22 @@ def get_unpack_values(visitor, value_ref: ValueRef, node) -> List[ValueRef]:
 
     logger.error(f'Unsupported unpacking type: {format_type(pc_type)}',
                  node=node, exc_type=TypeError)
+
+
+def materialize_constant_carrier(value, constants):
+    """Substitute proven native values in a literal sequence or scalar."""
+    if not isinstance(value, ValueRef) or not constants:
+        return value
+    if not value.is_python_value():
+        replacement = constants.get(value.value)
+        return value if replacement is None else value.clone(value=replacement)
+
+    carrier = value.get_python_value()
+    if not is_sequence_carrier(carrier):
+        return value
+    elements = [materialize_constant_carrier(item, constants)
+                for item in get_sequence_elements(carrier)]
+    return wrap_literal_result(rebuild_sequence_carrier(carrier, elements))
 
 
 def rebuild_sequence_carrier(template: Any, elements: List[Any]) -> Any:
@@ -471,10 +510,9 @@ def _lower_element_to_constant(visitor, elem, target_pc_type, node):
 
     Nested sequence literals recurse through ``lower_sequence_to_constant``;
     every other leaf goes through ``TypeConverter.convert`` and is accepted
-    only if it is a link-time constant (see ``is_link_time_constant``).
+    only if the builder identifies it as a link-time constant.
     """
     from .valueref import ensure_ir, wrap_value
-    from .ir_helpers import is_link_time_constant
 
     nested = _carrier_of(elem)
     if nested is not None:
@@ -491,7 +529,7 @@ def _lower_element_to_constant(visitor, elem, target_pc_type, node):
         elem = wrap_value(elem, kind="python",
                           type_hint=PythonType.wrap(elem, is_constant=True))
     ir_val = ensure_ir(visitor.type_converter.convert(elem, target_pc_type, node))
-    return ir_val if is_link_time_constant(ir_val) else None
+    return ir_val if visitor.builder.is_link_time_constant(ir_val) else None
 
 
 def _lower_element_value(visitor, elem, target_pc_type, node):

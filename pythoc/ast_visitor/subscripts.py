@@ -32,8 +32,7 @@ class SubscriptsMixin:
         normalization and dispatch.
         """
         result = self.visit_expression(node.value)
-        index = self.visit_rvalue_expression(node.slice)
-        return self.value_dispatcher.handle_subscript(result, index, node)
+        return self.value_dispatcher.visit_subscript(result, node)
     
     def visit_Attribute(self, node: ast.Attribute):
         """Handle attribute access with unified duck typing protocol.

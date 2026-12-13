@@ -7,7 +7,7 @@ import builtins
 from typing import Optional, Any, List, Tuple, TYPE_CHECKING
 from llvmlite import ir
 from .._pc_intrinsics import _get_bound_value
-from ..valueref import ValueRef, ensure_ir, wrap_value, get_type, get_type_hint
+from ..valueref import ValueRef, ensure_ir, wrap_python_constant, wrap_value, get_type, get_type_hint
 from ..ir_helpers import safe_load
 from ..type_converter import TypeConverter, ImplicitCoercer
 from ..context import (
@@ -34,6 +34,8 @@ from ..builtin_entities import (
 )
 from ..builtin_entities.base import BuiltinType
 from ..builtin_entities import bool as pc_bool
+from ..builtin_entities.python_type import PythonType
+from ..literal_protocol import iter_literal_value_refs, iter_value_ref_leaves
 from ..type_resolver import TypeResolver
 from ..logger import logger
 from ..scope_manager import ScopeManager, ScopeType
@@ -54,20 +56,11 @@ class LLVMIRVisitor(ast.NodeVisitor):
                  struct_types: dict = None,
                  source_globals: dict = None, compiler=None, user_globals: dict = None,
                  backend: "AbstractBackend" = None):
-        # Support both legacy (module/builder) and new (backend) initialization
-        if backend is not None:
-            self._backend = backend
-            self.module = backend.get_module()
-            self.builder = backend.get_llvm_builder() if hasattr(backend, 'get_llvm_builder') else None
-            # Create context with backend
-            self.ctx = CompilationContext(backend=backend, user_globals=user_globals)
-        else:
-            self._backend = None
-            self.module = module
-            self.builder = builder
-            # Legacy context initialization
-            self.ctx = CompilationContext(module, builder, user_globals=user_globals)
-        
+        self._backend = backend
+        self.ctx = CompilationContext(module, builder, user_globals=user_globals, backend=backend)
+        self.module = self.ctx.module
+        self.builder = self.ctx.builder
+
         self.ctx.struct_types = struct_types or {}
         self.ctx.source_globals = source_globals or {}
         
@@ -302,9 +295,6 @@ class LLVMIRVisitor(ast.NodeVisitor):
         source: str,
     ) -> Optional[VariableInfo]:
         """Convert a Python-visible symbol into a unified name binding."""
-        from ..builtin_entities import BuiltinEntity, BuiltinType, BuiltinFunction
-        from ..builtin_entities.python_type import PythonType
-
         if getattr(python_obj, '_is_global_storage', False):
             # Bind the global declaration directly to an address.
             value_ref = python_obj.lower_to_module(self, binding_name=name, node=node)
@@ -450,12 +440,12 @@ class LLVMIRVisitor(ast.NodeVisitor):
         A continuing expression returns a ValueRef. Terminating expressions unwind
         to the next statement or CFG branch boundary.
         """
-        from ..valueref import wrap_python_constant
-
         bound_value = _get_bound_value(expr)
         if bound_value is not None:
             # A captured place retains the ownership of the original expression.
             return bound_value
+        if type(expr) is ast.Constant:
+            return self.visit_Constant(expr)
 
         result = self._lower_expression(self.visit, expr)
         if result is None:
@@ -477,6 +467,19 @@ class LLVMIRVisitor(ast.NodeVisitor):
     def _visit_expression_path(self, expr, *, rvalue=False):
         """Evaluate a path that may terminate and yield no expression value."""
         visit = self.visit_rvalue_expression if rvalue else self.visit_expression
+        try:
+            return visit(expr)
+        except _TerminatedExpression:
+            return None
+
+    def visit_static_initializer(self, expr):
+        """Evaluate tuple literals consumed directly as an aggregate seed."""
+        def visit(item):
+            if type(item) is ast.Tuple and _get_bound_value(item) is None:
+                with logger.at_node(item):
+                    return wrap_python_constant(tuple(visit(child) for child in item.elts))
+            return self.visit_rvalue_expression(item)
+
         try:
             return visit(expr)
         except _TerminatedExpression:
@@ -593,7 +596,6 @@ class LLVMIRVisitor(ast.NodeVisitor):
     def _track_owned_result(self, result: ValueRef, node) -> ValueRef:
         """Register each fresh owned expression in the existing CFG state."""
         if result.is_python_value():
-            from ..literal_protocol import iter_literal_value_refs
             for leaf in iter_literal_value_refs(result.get_python_value()):
                 self._track_owned_result(leaf, node)
             return result
@@ -624,7 +626,6 @@ class LLVMIRVisitor(ast.NodeVisitor):
 
     def _transfer_linear_ownership(self, value_ref: ValueRef, node, reason: str = "transfer"):
         """Discharge the source owner when handing a value to its next owner."""
-        from ..literal_protocol import iter_value_ref_leaves
         cf = self._get_cf_builder()
         if cf is None:
             return

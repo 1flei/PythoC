@@ -25,12 +25,11 @@ class _ClassLineIndex(ast.NodeVisitor):
 
     def __init__(self):
         self.scope = []
-        self.lines = {}
+        self.classes = {}
 
     def visit_ClassDef(self, node):
         self.scope.append(node.name)
-        first = node.decorator_list[0] if node.decorator_list else node
-        self.lines.setdefault('.'.join(self.scope), first.lineno - 1)
+        self.classes.setdefault('.'.join(self.scope), node)
         self.generic_visit(node)
         self.scope.pop()
 
@@ -40,6 +39,11 @@ class _ClassLineIndex(ast.NodeVisitor):
         del self.scope[-2:]
 
     visit_AsyncFunctionDef = visit_FunctionDef
+
+    def generic_visit(self, node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+                self.visit(child)
 
 
 class _SourceTail:
@@ -58,10 +62,7 @@ class _SourceTail:
         return self.lines[self.start + start:self.start + stop:step]
 
 
-def _class_sourcelines(cls):
-    filename = inspect.getsourcefile(cls)
-    if filename is None:
-        return inspect.getsourcelines(cls)
+def _class_source_index(cls, filename):
     linecache.checkcache(filename)
     module = inspect.getmodule(cls, filename)
     lines = linecache.getlines(filename, vars(module) if module else None)
@@ -72,14 +73,33 @@ def _class_sourcelines(cls):
         if cached is None or cached[0] is not lines:
             index = _ClassLineIndex()
             index.visit(ast.parse(''.join(lines), filename=filename))
-            cached = (lines, index.lines)
+            cached = (lines, index.classes)
             _CLASS_SOURCE_INDEXES[filename] = cached
             if len(_CLASS_SOURCE_INDEXES) > _CLASS_SOURCE_INDEX_LIMIT:
                 _CLASS_SOURCE_INDEXES.popitem(last=False)
         _CLASS_SOURCE_INDEXES.move_to_end(filename)
-    start = cached[1].get(cls.__qualname__)
-    if start is None:
+    node = cached[1].get(cls.__qualname__)
+    if node is None:
         raise OSError('could not find class definition')
+    return lines, node
+
+
+def get_indexed_class_ast(cls):
+    """Return the read-only class AST and its original filename when indexed."""
+    if not hasattr(cls, '__firstlineno__'):
+        filename = inspect.getsourcefile(cls)
+        if filename is not None:
+            return _class_source_index(cls, filename)[1], filename
+    return None, None
+
+
+def _class_sourcelines(cls):
+    filename = inspect.getsourcefile(cls)
+    if filename is None:
+        return inspect.getsourcelines(cls)
+    lines, node = _class_source_index(cls, filename)
+    first = node.decorator_list[0] if node.decorator_list else node
+    start = first.lineno - 1
     return inspect.getblock(_SourceTail(lines, start)), start + 1
 
 

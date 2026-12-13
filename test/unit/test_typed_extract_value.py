@@ -6,7 +6,6 @@ import unittest
 from llvmlite import binding, ir
 
 from pythoc import array, i32, ptr
-from pythoc.ast_visitor.pcir import infer_result_type
 from pythoc.builder.llvm_simple_builder import LLVMBuilder
 from pythoc.builtin_entities.struct import create_struct_type
 from pythoc.valueref import ensure_ir, read_rvalue, wrap_value
@@ -31,7 +30,7 @@ class TypedExtractValueTest(unittest.TestCase):
 
     def test_raw_extraction_preserves_physical_storage(self):
         aggregate = ir.Constant(ir.LiteralStructType([ir.PointerType(ir.IntType(8))]), None)
-        result = infer_result_type('extract_value', (aggregate, 0), {})
+        result = LLVMBuilder().infer_result_type('extract_value', (aggregate, 0), {})
         self.assertEqual(result, ir.PointerType(ir.IntType(8)))
 
     def test_record_field_type_controls_pcir_and_replayed_pointer_type(self):
@@ -43,7 +42,7 @@ class TypedExtractValueTest(unittest.TestCase):
         builder = LLVMBuilder(ir.IRBuilder(function.append_basic_block('entry')))
         result = builder.extract_value(function.args[0], 0)
         builder.ret(result)
-        expected = infer_result_type('extract_value', (function.args[0], 0), {})
+        expected = builder.infer_result_type('extract_value', (function.args[0], 0), {})
         self.assertEqual(result.type, expected)
         self.assertEqual(result.type, ir.PointerType(ir.IntType(32)))
         self.assertEqual([instruction.opname for instruction in builder.block.instructions],
@@ -62,7 +61,7 @@ class TypedExtractValueTest(unittest.TestCase):
         result = builder.extract_value(function.args[0], 0)
         builder.ret(result)
         self.assertEqual(result.type, target)
-        self.assertEqual(infer_result_type('extract_value', (function.args[0], 0), {}),
+        self.assertEqual(builder.infer_result_type('extract_value', (function.args[0], 0), {}),
                          target)
         self.assertEqual([instruction.opname for instruction in builder.block.instructions],
                          ['extractvalue', 'ret'])

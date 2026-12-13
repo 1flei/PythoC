@@ -254,7 +254,10 @@ class TypeRelationsTest(unittest.TestCase):
 
     def test_constant_integer_casts_decode_source_bits_once(self):
         from pythoc import i8, u8, u64, f64
-        converter = TypeConverter(SimpleNamespace(module=ir.Module()))
+        from pythoc.builder import NullBuilder
+        from pythoc.type_descriptor import integer_value
+
+        converter = TypeConverter(SimpleNamespace(module=ir.Module(), builder=NullBuilder()))
         for source, value, target, expected in (
                 (i8, -1, i64, -1), (i8, -128, i64, -128),
                 (i8, -1, u64, (1 << 64) - 1), (u8, -1, i64, 255),
@@ -262,8 +265,10 @@ class TypeRelationsTest(unittest.TestCase):
             with self.subTest(source=source, target=target):
                 ref = wrap_value(ir.Constant(source.get_llvm_type(), value),
                                  kind='value', type_hint=source)
-                self.assertEqual(converter.convert(ref, target).ir_value.constant,
-                                 expected)
+                result = converter.convert(ref, target).ir_value.constant
+                if target is not f64:
+                    result = integer_value(target, result)
+                self.assertEqual(result, expected)
 
     def test_cyclic_pyconst_identity_is_finite_and_distinct(self):
         first, second = [], []

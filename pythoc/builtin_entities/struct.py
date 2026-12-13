@@ -221,7 +221,7 @@ class StructType(CompositeType, metaclass=StructTypeMeta):
             from .bitfield_access import get_bit_storage_type
             return get_bit_storage_type(cls.get_layout(), node)
 
-        from ..builder.record_types import materialize_record, record_storage
+        from ..builder.record_types import materialize_literal_record, materialize_record
         from ..type_graph import prepare_type, record_definition, validate_type_graph
 
         if cls._is_compile_class() or cls._force_identified:
@@ -233,11 +233,7 @@ class StructType(CompositeType, metaclass=StructTypeMeta):
 
         prepare_type(cls)
         validate_type_graph(cls)
-        fields = tuple(field.get_llvm_type(module_context) for field in cls._field_types)
-        storage = record_storage(fields, cls, node)
-        record = ir.LiteralStructType(storage.elements, packed=storage.packed)
-        record._pythoc_field_paths = storage.field_paths
-        return record
+        return materialize_literal_record(cls, module_context, node)
 
     @classmethod
     def get_layout(cls):

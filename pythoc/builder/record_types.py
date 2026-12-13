@@ -18,6 +18,35 @@ class RecordStorage(NamedTuple):
     field_paths: tuple
 
 
+def materialize_literal_record(pc_type, context, node):
+    """Build literal storage once per context after its bindings are frozen."""
+    from ..config import config
+
+    graph = CompileSession.current().type_graph
+    with graph._lock, _materialization_lock:
+        field_types = tuple(pc_type._field_types)
+        cache = None
+        if (context is not None and pc_type in graph.prepared_types
+                and not getattr(context, '_pythoc_record_depth', 0)):
+            state = (graph, graph._revision(), config._target_triple,
+                     config.target_cpu, config.target_features)
+            entry = getattr(context, '_pythoc_literal_records', None)
+            if entry is None or entry[0] != state:
+                entry = context._pythoc_literal_records = (state, {})
+            cache = entry[1]
+            cached = cache.get(pc_type)
+            if cached is not None and cached[:2] == (field_types, pc_type._layout_config):
+                return cached[2]
+
+        fields = tuple(field.get_llvm_type(context) for field in field_types)
+        storage = record_storage(fields, pc_type, node)
+        record = ir.LiteralStructType(storage.elements, packed=storage.packed)
+        record._pythoc_field_paths = storage.field_paths
+        if cache is not None and state[1] == graph._revision():
+            cache[pc_type] = (field_types, pc_type._layout_config, record)
+        return record
+
+
 def union_storage(layout, bit_storage, node):
     """Choose payload words independently of an over-aligned union's carrier."""
     from ..target_layout import get_target_layout
@@ -95,6 +124,8 @@ def materialize_record(definition, context, node):
             name = f'{definition.name}.{suffix}'
         record = context.get_identified_type(name)
         records[definition] = record
+        depth = getattr(context, '_pythoc_record_depth', 0)
+        context._pythoc_record_depth = depth + 1
         try:
             pc_type = definition.representative
             fields = tuple(field.get_llvm_type(context) for field in definition.field_types)
@@ -111,4 +142,6 @@ def materialize_record(definition, context, node):
         except BaseException:
             del records[definition]
             raise
+        finally:
+            context._pythoc_record_depth = depth
         return record

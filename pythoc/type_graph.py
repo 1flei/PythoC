@@ -8,6 +8,7 @@ import weakref
 from .builtin_entities.python_type import PythonType
 from .builtin_entities.types import void
 from .builtin_entities.union import UnionType
+from .session import CompileSession
 from .type_descriptor import StructuralTypeIndex, atom, leaf_key, predicate_shape, type_key, _wire
 from .type_resolver import TypeReference, TypeResolver, report_type_errors
 
@@ -263,7 +264,7 @@ class TypeGraph:
         self._by_name = {}
         self._structural_index = StructuralTypeIndex()
         self._definitions = {}
-        self._checked = {}
+        self._checked = weakref.WeakKeyDictionary()
         self._pending_names = {}
         self._pending_references = weakref.WeakKeyDictionary()
         self._dirty_roots = set()
@@ -277,9 +278,11 @@ class TypeGraph:
         self.type_scopes = weakref.WeakValueDictionary()
 
     def _collect(self, root):
+        revision = self._revision()
         pending, nodes, records = [(root, True)], {}, []
         required = set()
         needs_pending_scan = False
+        reused = False
         while pending:
             original, stored = pending.pop()
             pc_type = _resolve(original)
@@ -291,6 +294,10 @@ class TypeGraph:
             key = id(pc_type)
             if key in nodes and (not stored or key in required):
                 continue
+            if (isinstance(pc_type, type) and pc_type in self.prepared_types
+                    and self._already_checked(pc_type, revision, stored, subtree=True)):
+                reused = True
+                continue
             if stored:
                 required.add(key)
             shape, children = _shape(pc_type)
@@ -301,7 +308,7 @@ class TypeGraph:
             # but the union payload already owns their storage validation.
             needs_pending_scan |= any(stored is None for _, stored in children)
             pending.extend(_layout_requirements(shape, children, stored))
-        return nodes, records, needs_pending_scan
+        return nodes, records, required, needs_pending_scan, reused
 
     def _check_storage(self, nodes):
         active, complete = set(), set()
@@ -324,28 +331,40 @@ class TypeGraph:
                 for child, stored in nodes[id(current)][1]:
                     if stored:
                         resolved = _resolve(child)
-                        if resolved is not None:
+                        if id(resolved) in nodes:
                             pending.append((resolved, False))
 
     def _revision(self):
-        from .session import CompileSession
         return (CompileSession.current().forward_refs.revision,
                 self.binding_revision)
+
+    def _already_checked(self, view, revision, required, *, subtree=False):
+        checked = self._checked.get(view)
+        if checked is None:
+            return False
+        previous, stored, fields, complete = checked
+        return (previous == revision and (stored or not required)
+                and (complete or not subtree)
+                and (fields is None or fields == _fields(view)))
 
     def validate(self, root):
         with self._lock:
             if self.validating:
                 return
-            snapshot = _fields(root) if record_view(root) is not None else None
             revision = self._revision()
-            if (snapshot is not None
-                    and self._checked.get(root) == (revision, snapshot)):
+            view = record_view(root)
+            if view is not None and self._already_checked(view, revision, True):
                 return
             self.validating = True
             declarations = {}
             canonical = {}
             try:
-                nodes, records, needs_pending_scan = self._collect(root)
+                while True:
+                    nodes, records, required, needs_pending_scan, reused = self._collect(root)
+                    current_revision = self._revision()
+                    if not reused or revision == current_revision:
+                        break
+                    revision = current_revision
                 for view in records:
                     owner = _owner(view)
                     names, fields, layout = _fields(view)
@@ -400,17 +419,19 @@ class TypeGraph:
                 self._watch_pending(root, unresolved, references)
                 self._declarations.update(declarations)
                 self._canonical.update(canonical)
-                checked = {view: _fields(view) for view in records}
-                if snapshot is not None:
-                    checked[root] = _fields(root)
                 # Bindings discovered during validation require another pass.
-                self._checked.update((view, (revision, fields))
-                                     for view, fields in checked.items())
+                complete = not unresolved and not references
+                for identity, (view, _) in nodes.items():
+                    if isinstance(view, type):
+                        self._checked[view] = (
+                            revision, identity in required,
+                            _fields(view) if record_view(view) is not None else None,
+                            complete,
+                        )
             finally:
                 self.validating = False
 
     def _watch_pending(self, root, names, references):
-        from .session import CompileSession
         for reference in references:
             self._pending_references.setdefault(reference, set()).add(root)
         waiting = self._pending_names.setdefault(root, set())
@@ -499,7 +520,8 @@ class TypeGraph:
         if pc_type is None:
             return
         with self._lock:
-            if isinstance(pc_type, type) and _resolve(pc_type) in self.prepared_types:
+            if isinstance(pc_type, type) and (pc_type in self.prepared_types
+                    or _resolve(pc_type) in self.prepared_types):
                 return
             with self.binding_transaction():
                 self._prepare_type(pc_type)
@@ -512,6 +534,8 @@ class TypeGraph:
             current, stored, depth, parent, finish = pending.pop()
             if finish:
                 del active[id(current)]
+                continue
+            if isinstance(current, type) and current in prepared:
                 continue
             current = TypeResolver.resolve_type(current, required=stored, freeze=True)
             current = _resolve(current)
@@ -567,7 +591,6 @@ class TypeGraph:
 
 
 def _current_graph():
-    from .session import CompileSession
     return CompileSession.current().type_graph
 
 
@@ -589,7 +612,6 @@ def validate_type_graph(pc_type):
 
 
 def validation_in_progress():
-    from .session import CompileSession
     try:
         return CompileSession.current().type_graph.validating
     except RuntimeError:
@@ -598,11 +620,13 @@ def validation_in_progress():
 
 def prepare_type(pc_type):
     """Prepare a type in the active compilation session."""
-    from .session import CompileSession
     CompileSession.current().type_graph.prepare_type(pc_type)
 
 
 def require_prepared_type(pc_type, node):
     """Require a usable type at a source location that consumes it."""
+    graph = _current_graph()
+    if isinstance(pc_type, type) and pc_type in graph.prepared_types:
+        return
     with report_type_errors(node):
-        prepare_type(pc_type)
+        graph.prepare_type(pc_type)

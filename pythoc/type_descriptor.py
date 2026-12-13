@@ -12,6 +12,9 @@ import math
 import uuid
 import weakref
 
+from .logger import logger
+from .type_resolver import TypeResolver
+
 
 _process_namespace = uuid.uuid4().hex
 _opaque_ids = {}
@@ -387,15 +390,14 @@ def encode_type_key(key):
 
 def same_type(source, target, *, resolver=None):
     """Exact PythoC type equality, including qualifiers and refinements."""
+    if source is target:
+        return True
     from .type_graph import _equivalent
     return _equivalent(source, target, resolver=resolver)
 
 
 def strip_qualifiers(pc_type):
     """Strip storage qualifiers through resolved aliases, preserving refinements."""
-    from .logger import logger
-    from .type_resolver import TypeResolver
-
     seen = None
     while True:
         resolved = TypeResolver.resolve_type(pc_type, required=False)
@@ -510,14 +512,20 @@ def is_null_pointer_constant(value):
     return known and constant is None
 
 
+def _is_generic_null_pointer(source, value):
+    from .builtin_entities.types import void
+
+    if value is None or getattr(source, 'pointee_type', ...) not in (None, void):
+        return False
+    known, raw = _constant_value(value)
+    return known and raw is None
+
+
 def nullable_pointer_type(null, other_type):
     """Retain a concrete pointer type when the other branch is untyped null."""
-    from .builtin_entities.types import void
     from .type_converter import get_base_type
 
-    source = get_base_type(null.type_hint)
-    if (getattr(source, 'pointee_type', ...) in (None, void)
-            and is_null_pointer_constant(null)
+    if (_is_generic_null_pointer(get_base_type(null.type_hint), null)
             and getattr(get_base_type(other_type), '_is_pointer', False)
             and can_convert(null.type_hint, other_type, value=null)):
         return other_type
@@ -1141,11 +1149,8 @@ def can_convert(source, target, *, mode='implicit', value=None, context=None, _s
     target_func = getattr(target, 'param_types', None)
     if source_func is not None or target_func is not None:
         if source_func is None or target_func is None:
-            if (source_func is None and target_func is not None
-                    and getattr(source, '_is_pointer', False) and value is not None):
-                known, actual = _constant_value(value)
-                if known and actual is None:
-                    return True
+            if source_func is None and target_func is not None and _is_generic_null_pointer(source, value):
+                return True
             return (mode == 'explicit' and getattr(source, '_is_pointer', False)
                     and (getattr(target, '_is_pointer', False)
                          or getattr(target, '_is_integer', False)
@@ -1171,10 +1176,8 @@ def can_convert(source, target, *, mode='implicit', value=None, context=None, _s
         return can_convert(array_decay_type(original_source), target,
                            mode=mode, context=context)
     if source_ptr and target_ptr:
-        if value is not None:
-            known, actual = _constant_value(value)
-            if known and actual is None:
-                return True
+        if _is_generic_null_pointer(source, value):
+            return True
         if mode == 'explicit':
             return True
         source_pointee = getattr(source, 'pointee_type', None)
@@ -1187,9 +1190,6 @@ def can_convert(source, target, *, mode='implicit', value=None, context=None, _s
                 or same_type(first, second, resolver=context))
     if source_ptr or target_ptr:
         if mode != 'explicit':
-            if source_ptr and target_ptr and value is not None:
-                known, actual = _constant_value(value)
-                return known and actual is None
             return False
         return ((source_ptr and (getattr(target, '_is_integer', False)
                                 or getattr(target, '_is_bool', False)))

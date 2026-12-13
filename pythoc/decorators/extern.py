@@ -346,7 +346,7 @@ class ExternGlobal:
 
     _is_global_storage = True
 
-    def __init__(self, pc_type, name=None, lib=None, *, weak=False, visibility=None):
+    def __init__(self, pc_type, name=None, lib=None, *, weak=False, visibility=None, linkage=None):
         from ..ir_helpers import validate_symbol_visibility
 
         self.pc_type = pc_type
@@ -354,6 +354,7 @@ class ExternGlobal:
         self.lib = lib if lib is not None else 'c'
         self.weak = weak
         self.visibility = validate_symbol_visibility(visibility)
+        self._internal = linkage == 'internal'
         self._ctypes_var = None
 
     def lower_to_module(self, visitor, binding_name=None, node=None):
@@ -366,7 +367,10 @@ class ExternGlobal:
         """
         from ..valueref import wrap_value
         from ..logger import logger
-        from ..ir_helpers import declare_native_global, is_thread_local, strip_qualifiers
+        from ..ir_helpers import (
+            declare_native_global, declare_typed_global, is_thread_local, strip_qualifiers,
+        )
+        from ..session import CompileSession
         from ..type_resolver import TypeResolver
 
         module = visitor.module
@@ -386,17 +390,31 @@ class ExternGlobal:
         if self.c_name is None:
             self.c_name = c_name
 
-        complete = TypeResolver.resolve_type(strip_qualifiers(self.pc_type),
-                                             required=False, freeze=True)
-        if complete is None:
-            # A declaration can provide a symbol address without a layout.
-            llvm_type = module.context.get_identified_type(f'pythoc.extern.opaque.{c_name}')
-        else:
-            llvm_type = complete.get_llvm_type(module.context)
-        global_var, _ = declare_native_global(
-            module, llvm_type, c_name, is_thread_local(self.pc_type), node,
-            weak=self.weak, visibility=self.visibility,
-        )
+        if self._internal:
+            definition = self._internal_definition(visitor.current_group_key, node)
+            return definition.lower_to_module(visitor, node=node)
+
+        graph = CompileSession.current().type_graph
+        global_var = module.globals.get(c_name)
+        declaration = (self, self.pc_type, self.weak, self.visibility, graph, graph._revision())
+        if getattr(global_var, '_pc_extern_declaration', None) != declaration:
+            complete = TypeResolver.resolve_type(strip_qualifiers(self.pc_type),
+                                                 required=False, freeze=True)
+            tls = is_thread_local(self.pc_type)
+            if complete is None:
+                # A declaration can provide a symbol address without a layout.
+                llvm_type = module.context.get_identified_type(f'pythoc.extern.opaque.{c_name}')
+                global_var, _ = declare_native_global(
+                    module, llvm_type, c_name, tls, node,
+                    weak=self.weak, visibility=self.visibility)
+            else:
+                global_var, _ = declare_typed_global(
+                    module, complete, c_name, tls, node,
+                    weak=self.weak, visibility=self.visibility)
+                cached_layout = getattr(global_var, '_pc_typed_global', None)
+                if (isinstance(self.pc_type, type) and cached_layout is not None
+                        and cached_layout[0] is complete):
+                    global_var._pc_extern_declaration = (*declaration[:-1], graph._revision())
 
         # Record link library dependency (same as extern function lowering)
         lib = self.lib
@@ -423,7 +441,15 @@ class ExternGlobal:
         """Write the global from plain Python."""
         self._ctypes_binding().value = new_value
 
+    def _internal_definition(self, group_key, node):
+        from ..build.output_manager import get_output_manager
+
+        return get_output_manager().resolve_internal_data_alias(group_key, self.c_name, node)
+
     def _ctypes_binding(self):
+        if self._internal:
+            node = SourceLocation.from_frame(sys._getframe(1))
+            return self._internal_definition(None, node)._ctypes_binding()
         if self._ctypes_var is None:
             if not self.c_name:
                 raise RuntimeError(
@@ -453,7 +479,7 @@ class ExternGlobal:
         return f"ExternGlobal({self.c_name!r}: {type_name}, lib={self.lib!r})"
 
 
-def extern_global(pc_type, name=None, lib=None, *, weak=False, visibility=None):
+def extern_global(pc_type, name=None, lib=None, *, weak=False, visibility=None, linkage=None):
     """Declare a module-level extern global with a raw (unmangled) C symbol.
 
     Usage:
@@ -462,8 +488,13 @@ def extern_global(pc_type, name=None, lib=None, *, weak=False, visibility=None):
     The binding is usable both inside @compile functions (read and write)
     and from plain Python via ``.value``. A forward-referenced type may stay
     incomplete when compiled code only takes the symbol's address.
+    An internal declaration resolves to an alias in the current compilation.
     """
-    return ExternGlobal(pc_type, name=name, lib=lib, weak=weak, visibility=visibility)
+    if linkage not in (None, 'internal'):
+        logger.error("extern_global linkage must be 'internal' or None",
+                     node=SourceLocation.from_frame(sys._getframe(1)), exc_type=ValueError)
+    return ExternGlobal(pc_type, name=name, lib=lib, weak=weak, visibility=visibility,
+                        linkage=linkage)
 
 
 def extern(func=None, *, lib=None, calling_convention="cdecl", native_abi=None, **kwargs):

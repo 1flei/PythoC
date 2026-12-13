@@ -218,6 +218,27 @@ def declare_native_global(module, llvm_type, symbol, tls, node, *, weak=False, v
     return value, True
 
 
+def declare_typed_global(module, pc_type, symbol, tls, node, *, weak=False, visibility=None):
+    """Reuse the storage layout of a repeated declaration with frozen bindings."""
+    from .session import CompileSession
+
+    graph = CompileSession.current().type_graph
+    existing = module.globals.get(symbol)
+    with graph._lock:
+        revision = graph._revision()
+        cache = getattr(existing, '_pc_typed_global', None)
+        if cache is not None and cache[0] is pc_type and cache[1:] == (graph, revision):
+            llvm_type = existing.value_type
+        else:
+            llvm_type = pc_type.get_llvm_type(module.context)
+        value, created = declare_native_global(
+            module, llvm_type, symbol, tls, node, weak=weak, visibility=visibility)
+        if isinstance(pc_type, type) and (pc_type in graph.prepared_types
+                or getattr(pc_type, '_struct_type', None) in graph.prepared_types):
+            value._pc_typed_global = (pc_type, graph, graph._revision())
+    return value, created
+
+
 @dataclass(frozen=True)
 class _NativeAlias:
     name: str

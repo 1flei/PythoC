@@ -90,6 +90,7 @@ class OutputManager:
 
         # All groups (including completed ones) for compile_to_executable lookup
         self._all_groups = {}
+        self._internal_data_aliases = {}
 
         # Pending compilation callbacks: group_key -> [(callback, func_info), ...]
         # callback signature: (compiler) -> None
@@ -258,6 +259,25 @@ class OutputManager:
             aliases[name] = (*properties, node)
             digest = sha256(repr((name, *properties)).encode()).hexdigest()
             group.setdefault('_ast_content_hashes', []).append(digest)
+
+    def register_internal_data_alias(self, group_key, name, binding):
+        with self._state_lock:
+            self._internal_data_aliases.setdefault(name, {})[group_key] = binding
+
+    def resolve_internal_data_alias(self, group_key, name, node):
+        from ..logger import logger
+
+        with self._state_lock:
+            definitions = self._internal_data_aliases.get(name, {})
+            if group_key in definitions:
+                return definitions[group_key]
+            if len(definitions) == 1:
+                return next(iter(definitions.values()))
+            if definitions:
+                logger.error(f'Ambiguous internal data alias {name!r}',
+                             node=node, exc_type=ValueError)
+            logger.error(f'No definition for internal data alias {name!r}',
+                         node=node, exc_type=NameError)
 
     def register_object_directive(self, group_key, kind, key, value, node):
         from hashlib import sha256
@@ -1719,6 +1739,7 @@ class OutputManager:
         """Clear all pending groups (for testing/reset)."""
         self._pending_groups.clear()
         self._all_groups.clear()
+        self._internal_data_aliases.clear()
         self._pending_compilations.clear()
         self._cached_compilations.clear()
         self._flushed_groups.clear()
@@ -1738,6 +1759,8 @@ class OutputManager:
             del self._pending_groups[group_key]
         if group_key in self._all_groups:
             del self._all_groups[group_key]
+        for definitions in self._internal_data_aliases.values():
+            definitions.pop(group_key, None)
         if group_key in self._pending_compilations:
             del self._pending_compilations[group_key]
         if group_key in self._flushed_groups:

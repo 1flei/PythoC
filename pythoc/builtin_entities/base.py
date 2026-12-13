@@ -258,6 +258,8 @@ class BuiltinType(BuiltinEntity):
         
         raise TypeError(f'{cls.get_name()} has no ctypes representation')
     
+    _subscript_has_extents = False
+
     @classmethod
     def normalize_subscript_items(cls, items, node):
         """Normalize subscript items to standard format: Tuple[Tuple[Optional[str], type], ...]
@@ -292,7 +294,7 @@ class BuiltinType(BuiltinEntity):
         if cls._is_named_item_carrier(items):
             items = (items,)
         else:
-            items = extract_subscript_items(items)
+            items = extract_subscript_items(items, has_extents=cls._subscript_has_extents)
         
         normalized = []
         for item in items:
