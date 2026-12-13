@@ -20,7 +20,8 @@ import unittest
 
 from pythoc import i32, i8, enum, compile, struct, linear, consume, void
 from pythoc.builtin_entities import move
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.logger import set_raise_on_error
 
 set_raise_on_error(True)

@@ -1,68 +1,21 @@
-from .cache import BuildCache
-from .output_manager import (
-    OutputManager, 
-    get_output_manager, 
-    flush_all_pending_outputs,
-    _ensure_atexit_registered,
+"""Build and link native outputs from compiled PythoC symbols."""
+
+from ..utils.build_utils import (
+    compile_to_dynamic_library,
+    compile_to_executable,
+    compile_to_python_extension,
+    compile_to_static_library,
+    export_c_headers,
 )
-from .deps import (
-    GroupKey,
-    GroupDeps,
-    DependencyTracker,
-    get_dependency_tracker,
-)
-from .scheduler import (
-    BuildScheduler,
-    BuildSchedulerError,
-    BuildTask,
-    TaskResult,
-)
-from .planner import (
-    plan_group_object_tasks,
-    plan_link_shared_tasks,
-    plan_stub_import_library_tasks,
-)
-from ..artifact import (
-    ArtifactKind,
-    ArtifactPhase,
-    ArtifactPlan,
-    ArtifactStep,
-    ExportSpec,
-    LinkPlan,
-    LinkScope,
-    LoadedArtifact,
-    NativeArtifact,
-    build_artifact,
-    plan_artifact_tasks,
-)
+from ..utils.link_utils import linklibrary
+from .output_manager import flush_all_pending_outputs
 
 __all__ = [
-    'BuildCache',
-    'OutputManager',
-    'get_output_manager',
+    'compile_to_executable',
+    'compile_to_static_library',
+    'compile_to_dynamic_library',
+    'compile_to_python_extension',
+    'export_c_headers',
+    'linklibrary',
     'flush_all_pending_outputs',
-    '_ensure_atexit_registered',
-    # Dependency tracking
-    'GroupKey',
-    'GroupDeps',
-    'DependencyTracker',
-    'get_dependency_tracker',
-    'BuildScheduler',
-    'BuildSchedulerError',
-    'BuildTask',
-    'TaskResult',
-    'plan_group_object_tasks',
-    'plan_link_shared_tasks',
-    'plan_stub_import_library_tasks',
-    'ArtifactKind',
-    'ArtifactPhase',
-    'ArtifactPlan',
-    'ArtifactStep',
-    'ExportSpec',
-    'LinkPlan',
-    'LinkScope',
-    'LoadedArtifact',
-    'NativeArtifact',
-    'build_artifact',
-    'plan_artifact_tasks',
 ]

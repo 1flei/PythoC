@@ -19,7 +19,7 @@ from ..logger import logger
 from ..schema_protocol import is_linear_schema_type
 from ..source import SourceLocation, _diagnose_expansion_at_call
 from ..type_descriptor import format_type, same_type
-from ..utils import get_next_id
+from ..utils.id_generator import get_next_id
 from pythoc import compile, inline, label, goto_end
 
 

@@ -80,7 +80,7 @@ class YieldInlineAdapter:
         body_has_break_or_continue = _has_break_or_continue(loop_body)
 
         # Generate unique label for after-else (used by break to skip else)
-        from ..utils import get_next_id
+        from ..utils.id_generator import get_next_id
         from .names import visitor_expansion_names
         names = visitor_expansion_names(self.visitor)
         names.reserve_ast(func_ast, for_node)

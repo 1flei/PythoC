@@ -21,13 +21,10 @@ from ..context import (
 )
 from ..session import CompileSession
 from ..registry import FunctionInfo, get_unified_registry
-from ..build import get_output_manager
+from ..build.output_manager import get_output_manager
 from ..decorators.compile import get_compiler, _make_compile_callback, materialize_specialization
-from ..utils import (
-    normalize_suffix,
-    sanitize_filename,
-    get_build_paths,
-)
+from ..utils.naming import normalize_suffix
+from ..utils.path_utils import sanitize_filename, get_build_paths
 from ..logger import logger
 from ..source import SourceLocation, anchor_generated_ast
 

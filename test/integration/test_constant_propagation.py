@@ -8,7 +8,8 @@ from llvmlite import binding
 from pythoc import (
     array, bool as pc_bool, compile, f64, i32, i64, ptr, simd, sizeof, static, struct, typeof, volatile,
 )
-from pythoc.build.output_manager import flush_all_pending_outputs, get_output_manager
+from pythoc.build.output_manager import get_output_manager
+from pythoc.build import flush_all_pending_outputs
 from pythoc.config import config
 from pythoc.native_executor import get_multi_so_executor
 from pythoc.session import CompileSession

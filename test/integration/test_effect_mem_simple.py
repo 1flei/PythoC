@@ -16,7 +16,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from pythoc import compile, effect, u64, u8, ptr, void, flush_all_pending_outputs
+from pythoc import compile, effect, u64, u8, ptr, void
+from pythoc.build import flush_all_pending_outputs
 from pythoc.libc.stdlib import malloc as libc_malloc, free as libc_free
 from pythoc.std import mem
 from types import SimpleNamespace

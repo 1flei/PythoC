@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import unittest
 
 from pythoc import compile, effect, i32, ptr
-from pythoc.build.output_manager import clear_failed_group, flush_all_pending_outputs
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from test.utils.test_utils import DeferredTestCase
 
 

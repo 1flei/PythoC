@@ -29,6 +29,9 @@ from contextvars import ContextVar, Token
 from typing import Any, Optional
 
 
+__all__ = ["CompileSession"]
+
+
 NO_ACTIVE_SESSION_MSG = (
     "no active compile session: call pythoc.init() once at the process "
     "entry point, or run inside 'with CompileSession():'"
@@ -65,6 +68,15 @@ class CompileSession:
         self.type_graph = TypeGraph()
         # Factory results containing compiled wrappers belong to this session.
         self.meta_factory_cache = weakref.WeakKeyDictionary()
+        self.source_only_definitions: set[tuple[str, str]] = set()
+
+    def is_source_only(self, definition: Any, member: Optional[str] = None) -> bool:
+        if not self.source_only_definitions:
+            return False
+        name = getattr(definition, '__qualname__', None)
+        if member is not None:
+            name = f'{name}.{member}'
+        return (getattr(definition, '__module__', None), name) in self.source_only_definitions
 
     @classmethod
     def current(cls) -> 'CompileSession':

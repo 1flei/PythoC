@@ -18,7 +18,7 @@ import unittest
 from pythoc.decorators.compile import compile
 from pythoc.decorators.inline import inline
 from pythoc.builtin_entities import void, i32, defer, ptr, label, goto, goto_end, linear, consume
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 
 from test.utils.test_utils import DeferredTestCase
 

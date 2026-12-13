@@ -1,7 +1,7 @@
 """Compile and execute the volatile cases in a fresh build directory."""
 
 from pythoc import compile, const, i32, volatile
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 
 
 @compile

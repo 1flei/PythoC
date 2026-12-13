@@ -15,10 +15,11 @@ Public API:
     Quote decorator:    quote
     Const helper:       const                    (only when you need a string *literal*)
     Builders:           func, artifact
-    Compilation:        compile_ast, compile_generated, compile_artifact
+    Compilation:        compile_generated, compile_artifact
     Inline expansion:   inline_generated
     Factories:          factory, compile_factory
-    Normalization:      normalize_factory_key
+Tool API:
+    compile_ast, normalize_factory_key
 """
 
 from .fragment import Fragment
@@ -104,15 +105,12 @@ __all__ = [
     'func',
     'artifact',
     # Compilation
-    'compile_ast',
     'compile_generated',
     'compile_artifact',
     'inline_generated',
     # Factories
     'factory',
     'compile_factory',
-    # Normalization
-    'normalize_factory_key',
     # Struct builder
     'struct_type',
 ]

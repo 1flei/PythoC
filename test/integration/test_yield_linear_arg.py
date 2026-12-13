@@ -50,7 +50,7 @@ import unittest
 from pythoc.decorators.compile import compile
 from pythoc.builtin_entities import void, i32, linear, consume, ptr
 from pythoc import defer
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 
 from test.utils.test_utils import DeferredTestCase, expect_error
 

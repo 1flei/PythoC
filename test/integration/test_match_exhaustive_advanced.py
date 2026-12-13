@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 from pythoc import i32, i8, i16, compile, enum, ptr, struct
 from pythoc import bool as pc_bool
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.logger import set_raise_on_error
 import unittest
 

@@ -13,9 +13,12 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
-from pythoc import CompileSession, LLVMCompiler, const, i32, i64, i8, compile, enum, ptr, struct
+from pythoc import const, i32, i64, i8, compile, enum, ptr, struct
+from pythoc.session import CompileSession
+from pythoc.compiler import LLVMCompiler
 from pythoc import bool as pc_bool
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.logger import logger, set_raise_on_error
 import unittest
 

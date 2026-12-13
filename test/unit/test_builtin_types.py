@@ -5,7 +5,8 @@ Unit tests for builtin type entities
 import unittest
 from llvmlite import ir
 
-from pythoc import CompileSession, enum, func
+from pythoc import enum, func
+from pythoc.session import CompileSession
 from pythoc.literal_protocol import wrap_literal_result
 from pythoc.builtin_entities import (
     i8, i16, i32, i64,

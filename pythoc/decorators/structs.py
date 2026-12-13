@@ -37,7 +37,7 @@ def compile_dynamic_class(
     # Default to struct type factory
     if type_factory is None:
         type_factory = _create_struct_type
-    from ..utils import normalize_suffix
+    from ..utils.naming import normalize_suffix
     
     # Normalize suffix (handle tuple/list of type parameters)
     suffix = normalize_suffix(suffix)

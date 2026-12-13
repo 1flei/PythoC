@@ -16,8 +16,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 import unittest
 from pythoc.decorators.compile import compile
 from pythoc.builtin_entities import linear, consume, void, i32
-from pythoc.std.utility import move
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc import move
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.logger import set_raise_on_error
 
 # Enable exception raising for tests

@@ -7,7 +7,7 @@ from pythoc import (
     compile, consume, effect, i32, i64, bool, inline, linear, ptr, refine,
     static, struct,
 )
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase
 

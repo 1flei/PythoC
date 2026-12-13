@@ -55,7 +55,8 @@ class PolyValidationTest(unittest.TestCase):
             call_with_enum(dispatch, OptionalNumber)
 
     def test_forward_signature_refreshes_after_completion(self):
-        from pythoc import ptr, mark_type_defined
+        from pythoc import ptr
+        from pythoc.forward_ref import mark_type_defined
         from pythoc.session import CompileSession
         with CompileSession():
             function = overload(ptr['PolyLateType'], i32)

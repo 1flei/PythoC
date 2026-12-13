@@ -24,7 +24,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from pythoc import compile, i32
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 
 # Import callee functions from separate modules
 # These modules have their own globals that THIS module cannot see

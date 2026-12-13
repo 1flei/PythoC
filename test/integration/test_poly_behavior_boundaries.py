@@ -12,7 +12,7 @@ import unittest
 
 import pythoc
 from pythoc import compile, consume, enum, f64, i32, linear, poly, static
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase
 

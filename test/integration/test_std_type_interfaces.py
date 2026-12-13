@@ -3,7 +3,8 @@
 import unittest
 
 from pythoc import compile, i32, u64, bool, ptr, refine, static, linear
-from pythoc.build.output_manager import clear_failed_group, flush_all_pending_outputs
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.std.linearize import linearize
 from pythoc.std.map import FlatHashMap
 from pythoc.std.refinement import positive

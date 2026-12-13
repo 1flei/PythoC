@@ -1,5 +1,5 @@
 from pythoc import compile, i32
-from pythoc.libc import printf
+from pythoc.libc.stdio import printf
 from pythoc import i3, u5, i1, u1
 
 @compile

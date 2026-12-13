@@ -395,7 +395,7 @@ def export_c_headers(
     source_file: Optional[str] = None,
 ) -> str:
     """Export visible or selected @compile symbols as a C header."""
-    from ..decorators.compile import flush_all_pending_outputs
+    from ..build import flush_all_pending_outputs
     from .header_utils import export_c_header
 
     frame = _caller_frame()

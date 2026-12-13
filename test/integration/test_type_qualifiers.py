@@ -5,7 +5,8 @@ from pythoc import (
 )
 from pythoc.libc.stdio import printf
 from pythoc.logger import set_raise_on_error
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 
 # Enable exception raising for tests that expect to catch exceptions
 set_raise_on_error(True)

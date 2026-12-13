@@ -9,7 +9,8 @@ from io import StringIO
 from types import SimpleNamespace
 import unittest
 
-from pythoc import CompileSession, array, compile, f64, i32, i64, ptr, refined, struct
+from pythoc import array, compile, f64, i32, i64, ptr, refined, struct
+from pythoc.session import CompileSession
 from pythoc.builtin_entities.instantiate import instantiate
 from test.utils.test_utils import DeferredTestCase, expect_error
 

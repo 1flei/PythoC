@@ -5,16 +5,10 @@ import tempfile
 import unittest
 
 from pythoc.artifact import (
-    ArtifactKind,
-    ArtifactPhase,
-    ArtifactPlan,
-    ArtifactStep,
-    LinkPlan,
-    LinkScope,
-    LoadedArtifact,
-    NativeArtifact,
-    plan_artifact_tasks,
+    ArtifactKind, ArtifactPhase, ArtifactPlan, ArtifactStep, LinkPlan,
+    LinkScope, LoadedArtifact, NativeArtifact,
 )
+from pythoc.artifact.build import plan_artifact_tasks
 from pythoc.build.deps import GroupDependency, GroupDeps, GroupKey
 
 

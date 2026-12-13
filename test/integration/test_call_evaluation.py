@@ -4,10 +4,12 @@ import unittest
 from unittest.mock import patch
 
 from pythoc import (
-    compile, consume, i32, inline, linear, label, llvm_asm, offsetof, sizeof, static, struct,
-    typeof, u64, va_arg, va_end, va_start, void,
+    compile, consume, i32, inline, linear, label, offsetof, sizeof, static,
+    struct, typeof, u64, va_arg, va_end, va_start, void,
 )
-from pythoc.build.output_manager import clear_failed_group, flush_all_pending_outputs
+from pythoc.ops import llvm_asm
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from test.utils.test_utils import DeferredTestCase
 
 

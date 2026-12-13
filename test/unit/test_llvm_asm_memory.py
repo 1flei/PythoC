@@ -4,8 +4,9 @@ import unittest
 
 from llvmlite import binding, ir
 
-from pythoc import compile, i16, i32, llvm_asm, ptr, void
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc import compile, i16, i32, ptr, void
+from pythoc.ops import llvm_asm
+from pythoc.build import flush_all_pending_outputs
 from pythoc.builder.llvm_simple_builder import LLVMBuilder
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase

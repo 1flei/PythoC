@@ -79,6 +79,20 @@ def _definition_target(target, node):
     return manager, group_key, target_name, pc_type
 
 
+def _is_source_only(target):
+    from ..builtin_entities.pc_literal import pc_literal
+    from ..session import CompileSession
+    from .class_statics import _StaticMemberSymbol
+
+    session = CompileSession.current()
+    if not session.source_only_definitions:
+        return False
+    storage = target._symbol_origin if isinstance(target, pc_literal) else None
+    if isinstance(storage, _StaticMemberSymbol):
+        return session.is_source_only(storage.owner, storage.member)
+    return session.is_source_only(target)
+
+
 def alias_global(name, target, *, linkage=None, visibility=None, used=False):
     """Register an exact linker name and return a binding for a data alias."""
     from ..ir_helpers import validate_func_linkage, validate_symbol_visibility
@@ -88,6 +102,8 @@ def alias_global(name, target, *, linkage=None, visibility=None, used=False):
                      node=node, exc_type=TypeError)
     linkage = validate_func_linkage(linkage, node)
     visibility = validate_symbol_visibility(visibility, node)
+    if _is_source_only(target):
+        return None
 
     manager, group_key, target_name, pc_type = _definition_target(target, node)
     if name == target_name:

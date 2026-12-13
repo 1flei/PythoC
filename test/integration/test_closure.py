@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 from pythoc import compile, i32, bool
 from pythoc.logger import set_raise_on_error
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 
 set_raise_on_error(True)
 

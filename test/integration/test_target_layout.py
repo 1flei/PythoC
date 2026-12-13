@@ -139,7 +139,8 @@ class TestDeferredTarget(unittest.TestCase):
             source = directory / 'deferred.py'
             source.write_text('''\
 import sys
-from pythoc import CompileSession, compile, i32, i64, ptr, sizeof
+from pythoc import compile, i32, i64, ptr, sizeof
+from pythoc.session import CompileSession
 from pythoc.artifact import LinkPlan
 from pythoc.config import config
 
@@ -177,7 +178,8 @@ with CompileSession(), config.override(save_ir=True):
             source = directory / 'payload.py'
             source.write_text('''\
 import sys
-from pythoc import CompileSession, compile, extern, i32, ptr, sizeof
+from pythoc import compile, extern, i32, ptr, sizeof
+from pythoc.session import CompileSession
 from pythoc.artifact import LinkPlan
 from pythoc.artifact.native_abi import NativeABI
 from pythoc.config import config

@@ -5,7 +5,7 @@ from io import StringIO
 import unittest
 
 from pythoc import array, compile, consume, i32, inline, linear, ptr, struct
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase
 

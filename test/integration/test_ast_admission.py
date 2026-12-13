@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from pythoc import compile, i32, inline
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase
 
@@ -122,11 +122,12 @@ caller()
              "@compile\nclass Cycle:\n    member: 'Cycle'\n\n"
              '@compile\ndef describe(value: Cycle) -> i32:\n    return 0\n',
              '8:20', 'Illegal by-value recursion in PythoC type Cycle'),
-            ('unresolved_record', 'from pythoc import compile, i32, flush_all_pending_outputs\n\n'
+            ('unresolved_record', 'from pythoc import compile, i32\n'
+             'from pythoc.build import flush_all_pending_outputs\n\n'
              "@compile\nclass Broken:\n    member: 'MissingRecordMember'\n\n"
              '@compile\ndef bad(value: Broken) -> i32:\n    return 0\n\n'
              'flush_all_pending_outputs()\n',
-             '8:15', "Type annotation name 'MissingRecordMember' is not defined"),
+             '9:15', "Type annotation name 'MissingRecordMember' is not defined"),
             ('layout_options', 'from pythoc import i32, struct\n\n'
              '@struct(alignment=3)\nclass Bad:\n    field: i32\n',
              '3', 'alignment must be a positive power of two'),

@@ -106,7 +106,7 @@ class EvaluatedArgumentsTest(unittest.TestCase):
 
     def test_alias_names_are_local_to_the_visitor(self):
         other = LLVMIRVisitor()
-        with patch('pythoc.utils.get_next_id', side_effect=AssertionError):
+        with patch('pythoc.utils.id_generator.get_next_id', side_effect=AssertionError):
             first = bind_argument_values(self.visitor, [wrap_python_constant(4)])
             second = bind_argument_values(other, [wrap_python_constant(5)])
         self.assertEqual(first, second)
@@ -161,7 +161,7 @@ class ExpansionKernelContractTest(unittest.TestCase):
         names.reserve_ast(ast.parse('value_inline_7 = 99'))
         request = self.request([ast.Constant(value=4)])
         request.names = names
-        with patch('pythoc.utils.get_next_id', return_value=7):
+        with patch('pythoc.utils.id_generator.get_next_id', return_value=7):
             result = expand_inline(request)
         targets = [node.id for stmt in result.stmts for node in ast.walk(stmt)
                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)]

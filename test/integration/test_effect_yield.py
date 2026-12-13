@@ -22,7 +22,8 @@ from pythoc.decorators.compile import compile
 from pythoc.builtin_entities import void, i8, i32, ptr, static
 from pythoc.effect import effect
 from pythoc.logger import set_raise_on_error
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 
 set_raise_on_error(True)
 

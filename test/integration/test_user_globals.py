@@ -20,7 +20,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../.
 
 from pythoc import compile, i32, i64, f64, ptr, nullptr, sizeof
 from pythoc.libc.stdlib import malloc, free
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 
 from test.utils.test_utils import DeferredTestCase
 

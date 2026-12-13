@@ -6,7 +6,8 @@ edge cases, and various control flow patterns.
 
 import ast
 from types import SimpleNamespace
-from pythoc import LLVMCompiler, goto, label
+from pythoc import goto, label
+from pythoc.compiler import LLVMCompiler
 from pythoc._inline.definition_bindings import symbol_expression
 import unittest
 

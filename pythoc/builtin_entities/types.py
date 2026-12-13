@@ -31,7 +31,9 @@ _concrete_pointer = lru_cache(maxsize=1024)(_specialize_pointer)
 # Integer Types
 # ============================================================================
 
-for _w in range(1, 129):
+_INTEGER_WIDTHS = range(1, 129)
+
+for _w in _INTEGER_WIDTHS:
     _name = f'i{_w}'
     _attrs = {
         '_llvm_type': ir.IntType(_w),

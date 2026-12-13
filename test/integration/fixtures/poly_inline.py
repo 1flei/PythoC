@@ -6,8 +6,8 @@ import ast
 from pathlib import Path
 import sys
 
-import pythoc
 from pythoc import compile, enum, f64, i32, inline, meta, poly
+from pythoc.build import compile_to_executable
 
 
 @enum(i32)
@@ -67,6 +67,6 @@ def main() -> i32:
 
 if __name__ == '__main__':
     if '--aot' in sys.argv:
-        pythoc.compile_to_executable(str(Path.cwd() / 'native'))
+        compile_to_executable(str(Path.cwd() / 'native'))
     else:
         assert main() == 0

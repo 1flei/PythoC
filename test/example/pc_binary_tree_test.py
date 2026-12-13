@@ -150,5 +150,5 @@ def main(argc: i32, argv: ptr[ptr[i8]]) -> i32:
     return 0
 
 if __name__ == "__main__":
-    from pythoc import compile_to_executable
+    from pythoc.build import compile_to_executable
     compile_to_executable()

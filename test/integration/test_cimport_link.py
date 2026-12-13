@@ -62,7 +62,7 @@ def _write_fixture(name: str, content: str) -> str:
 
 
 if _BACKEND_AVAILABLE:
-    from pythoc import linklibrary
+    from pythoc.build import linklibrary
     from pythoc.cimport import cimport
     from pythoc.utils.cc_utils import compile_c_to_object
     from pythoc.utils.link_utils import archive_files, link_files

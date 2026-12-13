@@ -9,8 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 import unittest
 from pythoc.decorators.compile import compile
 from pythoc.builtin_entities import linear, consume, void
-from pythoc.std.utility import move
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc import move
+from pythoc.build import flush_all_pending_outputs
 
 from test.utils.test_utils import DeferredTestCase, expect_error
 

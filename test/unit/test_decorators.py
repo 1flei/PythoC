@@ -6,9 +6,20 @@ import unittest
 import tempfile
 import os
 
-from pythoc import alias_global, i32, pc_literal, static
+from pythoc import alias_global, i32, static
+from pythoc.builtin_entities.pc_literal import pc_literal
 from pythoc.decorators import compile
 from pythoc.session import CompileSession
+
+
+class TestDecoratorImports(unittest.TestCase):
+    def test_jit_imports_fail(self):
+        with self.assertRaises(ImportError):
+            from pythoc import jit  # noqa: F401
+
+        with self.assertRaises(ModuleNotFoundError) as error:
+            from pythoc.decorators.jit import jit  # noqa: F401
+        self.assertEqual(error.exception.name, 'pythoc.decorators.jit')
 
 
 class TestCompileDecorator(unittest.TestCase):

@@ -211,7 +211,7 @@ if IS_MACOS:
         pass
 
 else:
-    from .. import inf, inff
+    from ..ops import inf, inff
 
     @compile
     def __inline_isinff(x: f32) -> i32:

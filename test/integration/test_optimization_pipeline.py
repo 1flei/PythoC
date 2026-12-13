@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pythoc import (
-    CompileSession, array, compile, flush_all_pending_outputs, i32, i64, ptr, static, u64,
-)
+from pythoc import array, compile, i32, i64, ptr, static, u64
+from pythoc.session import CompileSession
+from pythoc.build import flush_all_pending_outputs
 from pythoc.build.output_manager import get_output_manager
 from pythoc.config import config
 

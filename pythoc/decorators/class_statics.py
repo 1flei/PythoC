@@ -67,7 +67,7 @@ class _StaticMemberSymbol:
     def snapshot(self, pc_type):
         from ..builtin_entities.pc_literal import pc_literal
         from ..ir_helpers import strip_qualifiers
-        from ..utils import find_caller_frame
+        from ..utils.frame_utils import find_caller_frame
 
         node = logger.current_location() or SourceLocation.from_frame(
             find_caller_frame() or sys._getframe(1))
@@ -210,7 +210,7 @@ def _register_static_definition(owner, member, pc_type, initializer, node, *, st
     """Register storage that needs an owner independent of its native uses."""
     from .compile import get_compiler
     from ..build.output_manager import get_output_manager
-    from ..utils import get_build_paths
+    from ..utils.path_utils import get_build_paths
 
     filename = inspect.getfile(owner)
     manager = get_output_manager()

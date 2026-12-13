@@ -3,7 +3,9 @@ Unit tests for libc bindings
 """
 
 import unittest
-from pythoc.libc import printf, malloc, free, memcpy, strlen
+from pythoc.libc.stdio import printf
+from pythoc.libc.stdlib import malloc, free
+from pythoc.libc.string import memcpy, strlen
 
 
 class TestLibcStdio(unittest.TestCase):

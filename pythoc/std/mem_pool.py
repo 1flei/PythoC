@@ -11,6 +11,9 @@ from pythoc.builtin_entities import atomic_cas_i64, atomic_store_i64
 from pythoc.libc.string import memset, memcpy
 from pythoc.std.mem import DefaultMem
 
+
+__all__ = ['PoolMem']
+
 POOL_HEADER_SIZE = u64(16)
 POOL_CLASS_COUNT = 11
 POOL_MAGIC_RAW = u64(255)

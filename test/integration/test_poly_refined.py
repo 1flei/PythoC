@@ -9,7 +9,7 @@ import unittest
 from pythoc import (
     bool, compile, consume, enum, f64, i32, inline, linear, poly, refine, refined, static, struct,
 )
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from pythoc.type_descriptor import same_type
 from test.utils.test_utils import DeferredTestCase

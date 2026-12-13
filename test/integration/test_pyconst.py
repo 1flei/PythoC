@@ -3,8 +3,10 @@ Test pyconst and typeof features
 """
 import ast
 from unittest.mock import patch
-from pythoc import CompileSession, LLVMCompiler
-from pythoc.build.output_manager import clear_failed_group, flush_all_pending_outputs
+from pythoc.session import CompileSession
+from pythoc.compiler import LLVMCompiler
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from test.utils.test_utils import DeferredTestCase
 from pythoc.logger import logger
 import unittest

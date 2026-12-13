@@ -43,7 +43,7 @@ def inline_yield_function_iterators(
     from .kernel import try_expand_inline
     from .exit_rules import YieldExitRule
     from .scope_analyzer import ScopeContext
-    from ..utils import get_next_id
+    from ..utils.id_generator import get_next_id
 
     compiletime_globals = compiletime_globals or {}
     constexpr = _ConstexprEvaluator(compiletime_globals)

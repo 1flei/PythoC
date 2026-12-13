@@ -16,9 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from pythoc import compile, i32, i8, void, struct
 from pythoc.builtin_entities import linear, consume
-from pythoc.std.utility import move
+from pythoc import move
 from pythoc.decorators.inline import inline
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 
 
 # =============================================================================

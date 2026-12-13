@@ -175,7 +175,6 @@ __all__ = [
     'offsetof',
     'typeof',
     'nullptr',
-    'getptr',
     'seq',
     'consume',
     'unreachable',
@@ -231,9 +230,6 @@ __all__ = [
     'pc_list',
     'PCListType',
     'pc_tuple',
-    'PCTupleType',
-    'pc_dict',
-    'PCDictType',
     'pc_literal',
     
     # Registry and query functions

@@ -3,7 +3,8 @@
 import platform
 import unittest
 
-from pythoc import array, bool, compile, i32, llvm_asm, ptr, u16
+from pythoc import array, bool, compile, i32, ptr, u16
+from pythoc.ops import llvm_asm
 
 
 IS_X86 = platform.machine().lower() in ('x86_64', 'amd64')

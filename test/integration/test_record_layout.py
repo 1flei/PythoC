@@ -13,10 +13,12 @@ import unittest
 from unittest.mock import patch
 
 from pythoc import (
-    CompileSession, array, atomic_load, compile, extern, f32, f64, flush_all_pending_outputs,
-    func, i32, offsetof, ptr, simd, simd_load, sizeof, static, struct,
-    u8, u32, u64, union, volatile,
+    array, compile, extern, f32, f64, func, i32, offsetof, ptr, simd, sizeof,
+    static, struct, u8, u32, u64, union, volatile,
 )
+from pythoc.session import CompileSession
+from pythoc.ops import atomic_load, simd_load
+from pythoc.build import flush_all_pending_outputs
 from pythoc.build.output_manager import get_output_manager
 from pythoc.logger import logger
 from pythoc.utils.cc_utils import compile_c_to_object
@@ -537,7 +539,8 @@ class TestRecordLayout(unittest.TestCase):
 import ctypes
 import resource
 import sys
-from pythoc import atomic_load, compile, ptr, u32
+from pythoc import compile, ptr, u32
+from pythoc.ops import atomic_load
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 

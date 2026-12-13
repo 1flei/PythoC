@@ -17,6 +17,9 @@ from pythoc.std._hash_table import HashTable, EMPTY
 from pythoc.std.refinement import nonnull
 
 
+__all__ = ['FlatHashMap']
+
+
 effect.default(mem=DefaultMem)
 
 

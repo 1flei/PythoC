@@ -5,7 +5,8 @@ from contextlib import redirect_stderr
 from io import StringIO
 
 from pythoc import compile, effect, enum, i32, i64, ptr, static, u32
-from pythoc.build.output_manager import clear_failed_group, flush_all_pending_outputs
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.logger import set_raise_on_error
 from pythoc.std.result import ErrnoSlotProvider, Option, Result as ResultType
 

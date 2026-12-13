@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from pythoc import compile, i32, bool
 from pythoc.builtin_entities.types import void
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.logger import logger
 from pythoc.session import CompileSession
 

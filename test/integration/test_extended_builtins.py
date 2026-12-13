@@ -12,12 +12,13 @@ import platform
 import unittest
 
 from pythoc import (
-    i8, i32, i64, u8, u32, u64, i128, u128, f32, f64, bool, ptr, array, compile,
-    void, static,
-    atomic_load, atomic_store, atomic_fetch_add, atomic_fetch_sub, atomic_cas, atomic_fence,
-    atomic_fetch_and, atomic_fetch_or, atomic_exchange,
-    inf, inff, nan, nanf,
-    bswap, popcount, ctlz, cttz,
+    i8, i32, i64, u8, u32, u64, i128, u128, f32, f64, bool, ptr, array,
+    compile, void, static,
+)
+from pythoc.ops import (
+    atomic_load, atomic_store, atomic_fetch_add, atomic_fetch_sub, atomic_cas,
+    atomic_fence, atomic_fetch_and, atomic_fetch_or, atomic_exchange, inf,
+    inff, nan, nanf, bswap, popcount, ctlz, cttz,
 )
 from pythoc.libc.errno import __error, __errno_location
 from pythoc.libc.stdio import fputs, standard_stream

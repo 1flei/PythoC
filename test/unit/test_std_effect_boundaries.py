@@ -5,7 +5,8 @@ from importlib.util import resolve_name, module_from_spec, spec_from_file_locati
 from pathlib import Path
 import unittest
 
-from pythoc import CompileSession, effect
+from pythoc import effect
+from pythoc.session import CompileSession
 
 
 class TestStdEffectBoundaries(unittest.TestCase):

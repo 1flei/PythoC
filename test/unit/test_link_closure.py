@@ -9,11 +9,12 @@ from unittest.mock import patch
 import pythoc
 from pythoc.artifact import (
     ArtifactKind, ArtifactPlan, ArtifactRole, LinkPlan, LinkScope,
-    plan_artifact_tasks,
 )
+from pythoc.artifact.build import plan_artifact_tasks
 from pythoc.artifact.link_plan import is_internal_group
 from pythoc.build.deps import GroupDependency, GroupDeps, GroupKey
-from pythoc.utils.build_utils import compile_to_executable, link_executable
+from pythoc.utils.build_utils import link_executable
+from pythoc.build import compile_to_executable
 
 
 class TestLinkClosure(unittest.TestCase):

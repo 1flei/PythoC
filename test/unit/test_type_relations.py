@@ -536,7 +536,7 @@ class TypeRelationsTest(unittest.TestCase):
         from pythoc.type_descriptor import array_decay_type, contains_const_storage
         inside = refined[const[i32], 'inside_const']
         self.assertTrue(is_const(inside))
-        from pythoc import mark_type_defined
+        from pythoc.forward_ref import mark_type_defined
         from pythoc.builtin_entities.refined import _create_refined_type_class
         mark_type_defined('ReadonlyStorageAlias', const[i32])
         quoted = _create_refined_type_class('ReadonlyStorageAlias', [], ['quoted_storage'], node=None)
@@ -553,7 +553,7 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertTrue(same_type(array_decay_type(array_proof), ptr[const[i32]]))
 
     def test_zero_initialization_resolves_quoted_storage_types(self):
-        from pythoc import mark_type_defined
+        from pythoc.forward_ref import mark_type_defined
         from pythoc.type_descriptor import can_zero_initialize
         ordinary = create_struct_type([i32], ['value'])
         proof = create_struct_type([refined[i32, 'quoted_checked']], ['value'])
@@ -601,7 +601,7 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertNotEqual(get_type_id(refined), get_type_id(ptr[void]))
 
     def test_resolved_refinement_exposes_its_authoritative_predicate(self):
-        from pythoc import mark_type_defined
+        from pythoc.forward_ref import mark_type_defined
         from pythoc.std.refinement import nonnull
         from pythoc.type_resolver import TypeResolver
 
@@ -697,7 +697,8 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertNotEqual(before, get_type_id(ptr[record]))
 
     def test_anonymous_record_identity_uses_resolved_field_types(self):
-        from pythoc import mark_type_defined, struct
+        from pythoc import struct
+        from pythoc.forward_ref import mark_type_defined
 
         forward = struct['member': ptr['AnonymousRecordFieldAlias']]
         mark_type_defined('AnonymousRecordFieldAlias', i32)

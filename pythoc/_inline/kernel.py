@@ -453,7 +453,7 @@ def expand_inline(request):
     from .scope_analyzer import ScopeAnalyzer
     from .exit_rules import ReturnExitRule, YieldExitRule
     from ._intrinsics import _PC_INTRINSICS
-    from ..utils import get_next_id
+    from ..utils.id_generator import get_next_id
 
     callee_ast = request.callee_ast
     inline_id = "inline_{}".format(get_next_id())

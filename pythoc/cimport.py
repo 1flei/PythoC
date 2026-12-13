@@ -39,6 +39,9 @@ from .utils.cc_utils import compile_c_to_object, compile_c_sources, find_availab
 from .utils.link_utils import file_lock, linklibrary
 
 
+__all__ = ["cimport"]
+
+
 _VALID_CIMPORT_BACKENDS = {"auto", "clang"}
 
 
@@ -596,21 +599,3 @@ def cimport(path: str, *,
                         )
     
     return module
-
-
-# Convenience alias
-def cimport_header(path: str, lib: str, **kwargs) -> ModuleType:
-    """Import a C header file.
-    
-    Convenience wrapper for cimport(..., kind='header').
-    """
-    return cimport(path, kind='header', lib=lib, **kwargs)
-
-
-def cimport_source(path: str, lib: Optional[str] = None,
-                   compile_sources: bool = True, **kwargs) -> ModuleType:
-    """Import a C source file.
-    
-    Convenience wrapper for cimport(..., kind='source', compile_sources=True).
-    """
-    return cimport(path, kind='source', lib=lib, compile_sources=compile_sources, **kwargs)

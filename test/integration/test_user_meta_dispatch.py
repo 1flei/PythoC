@@ -3,8 +3,10 @@
 import unittest
 
 from pythoc import (
-    CompileSession, compile, consume, enum, i32, inline, linear, meta, poly, ptr, static, typeof,
+    compile, consume, enum, i32, inline, linear, meta, poly, ptr, static,
+    typeof,
 )
+from pythoc.session import CompileSession
 
 
 @meta.quote
@@ -171,7 +173,7 @@ class UserMetaDispatchTest(unittest.TestCase):
             unprepared.resolve(Input)
 
     def test_inline_dunder_has_only_ordinary_python_call_behavior(self):
-        from pythoc.build.output_manager import flush_all_pending_outputs
+        from pythoc.build import flush_all_pending_outputs
         from pythoc.logger import set_raise_on_error
         set_raise_on_error(True)
         self.assertEqual(python_callable(3), 4)
@@ -183,7 +185,7 @@ class UserMetaDispatchTest(unittest.TestCase):
             flush_all_pending_outputs()
 
     def test_quoted_values_cannot_duplicate_ownership(self):
-        from pythoc.build.output_manager import flush_all_pending_outputs
+        from pythoc.build import flush_all_pending_outputs
         from pythoc.logger import set_raise_on_error
         set_raise_on_error(True)
         with CompileSession(), self.assertRaisesRegex(Exception, 'already consumed'):

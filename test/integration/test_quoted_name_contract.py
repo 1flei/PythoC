@@ -66,7 +66,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
-from pythoc import i32, i64, ptr, compile, void, mark_type_defined
+from pythoc import i32, i64, ptr, compile, void
+from pythoc.forward_ref import mark_type_defined
 
 
 # ============================================================

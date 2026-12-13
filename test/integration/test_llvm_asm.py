@@ -21,7 +21,7 @@ import unittest
 from pythoc.decorators.compile import compile
 from pythoc.builtin_entities import void, i32, i64, u64, ptr, llvm_asm, struct
 from pythoc.builtin_entities.llvm_asm import _llvm_asm_branches
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.llvm_extensions import CALLBR_OUTPUTS_ON_TAKEN_EDGES
 
 from test.utils.test_utils import DeferredTestCase

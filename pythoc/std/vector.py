@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import sys
 
-from pythoc import *
+from pythoc import (
+    array, bool, compile, effect, ptr, refine, sizeof, struct, u64, union, void,
+)
 from pythoc.libc.string import memset, memcpy
 from pythoc.logger import logger
 from pythoc.std.mem import DefaultMem
 from pythoc.std.refinement import nonnull
 from pythoc.schema_protocol import is_linear_schema_type
 from pythoc.source import SourceLocation
+
+
+__all__ = ['Vector']
 
 
 effect.default(mem=DefaultMem)

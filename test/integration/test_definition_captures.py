@@ -3,7 +3,7 @@
 import unittest
 
 from pythoc import compile, consume, i32, inline, linear, ptr, void
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.builtin_entities.instantiate import instantiate
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase

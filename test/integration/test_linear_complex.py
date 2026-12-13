@@ -21,7 +21,7 @@ import unittest
 
 from pythoc.decorators.compile import compile
 from pythoc.builtin_entities import linear, consume, void, i32
-from pythoc.std.utility import move
+from pythoc import move
 from pythoc import seq
 
 from test.utils.test_utils import DeferredTestCase, expect_error

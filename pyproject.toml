@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pythoc"
-version = "0.6.0"
+dynamic = ["version"]
 description = "PythoC: A Python DSL compiler that maps statically-typed Python subset to LLVM IR, providing C-equivalent capabilities with Python syntax"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -48,9 +48,15 @@ Repository = "https://github.com/1flei/PythoC"
 Documentation = "https://github.com/1flei/PythoC/blob/master/README.md"
 
 [tool.setuptools]
-packages = ["pythoc"]
 include-package-data = true
 zip-safe = false
+
+[tool.setuptools.packages.find]
+include = ["pythoc", "pythoc.*"]
+namespaces = false
+
+[tool.setuptools.dynamic]
+version = {attr = "pythoc._version.__version__"}
 
 [tool.setuptools.package-data]
 pythoc = ["py.typed"]

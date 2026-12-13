@@ -5,8 +5,9 @@ from __future__ import annotations
 import unittest
 
 from pythoc import (
-    alias_global, array, compile, enum, func, i32, i64, mark_type_defined, ptr, sizeof, static,
+    alias_global, array, compile, enum, func, i32, i64, ptr, sizeof, static,
 )
+from pythoc.forward_ref import mark_type_defined
 
 
 class SomeTypeConstructor:

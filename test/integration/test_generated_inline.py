@@ -9,9 +9,11 @@ import unittest
 from unittest.mock import patch
 
 from pythoc import (
-    CompileSession, compile, consume, func, i32, inline, linear, meta, ptr, typeof, void,
+    compile, consume, func, i32, inline, linear, meta, ptr, typeof, void,
 )
-from pythoc.build.output_manager import get_output_manager, flush_all_pending_outputs
+from pythoc.session import CompileSession
+from pythoc.build.output_manager import get_output_manager
+from pythoc.build import flush_all_pending_outputs
 
 
 @meta.quote

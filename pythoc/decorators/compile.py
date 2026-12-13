@@ -33,15 +33,13 @@ from .visible import AccessibleSymbols
 from .mangling import mangle_function_name as _mangle_function_name
 
 # Import new utility modules
-from ..utils import (
-    find_caller_frame,
-    sanitize_filename,
-    get_build_paths,
-    normalize_suffix,
-    get_function_file_and_source,
-    get_function_start_line,
+from ..utils.frame_utils import find_caller_frame
+from ..utils.path_utils import sanitize_filename, get_build_paths
+from ..utils.naming import normalize_suffix
+from ..utils.inspect_utils import (
+    get_function_file_and_source, get_function_start_line,
 )
-from ..build import (
+from ..build.output_manager import (
     get_output_manager,
     flush_all_pending_outputs,
 )
@@ -540,6 +538,8 @@ def _compile_impl(func_or_class, option_node,
                  '@compile(linkage=...)' on a class forwards that kind to
                  every static member.
     """
+    from ..session import CompileSession
+    session = CompileSession.current()
     if inspect.isclass(func_or_class):
         if native_abi is not None:
             logger.error('native_abi applies only to functions',
@@ -556,15 +556,16 @@ def _compile_impl(func_or_class, option_node,
         )
         from .class_statics import _StaticMember, _register_static_definition
         for member, _, pc_type, initializer in cls._type_declaration:
-            if member in cls._static_members and isinstance(initializer, _StaticMember):
+            if (member in cls._static_members and isinstance(initializer, _StaticMember)
+                    and not session.is_source_only(cls, member)):
                 _register_static_definition(cls, member, pc_type, initializer, option_node)
         return cls
 
     func = func_or_class
 
     from ..python_call import create_compiled_callable, try_bind_installed_adapter
-    from ..session import CompileSession
-    session = CompileSession.current()
+    if session.is_source_only(func):
+        return func
     definition_context = capture_compile_context(effect_suffix)
 
     wrapper = create_compiled_callable(func)

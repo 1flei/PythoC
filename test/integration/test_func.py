@@ -363,7 +363,8 @@ class QuotedFunctionArgumentsTest(unittest.TestCase):
         from io import StringIO
         import sys
         from unittest.mock import patch
-        from pythoc import CompileSession, flush_all_pending_outputs
+        from pythoc.session import CompileSession
+        from pythoc.build import flush_all_pending_outputs
         from pythoc.logger import logger
 
         output = StringIO()

@@ -22,7 +22,8 @@ from pythoc.decorators.compile import compile
 from pythoc.builtin_entities import void, i32, ptr, defer, linear, consume, func, defer, linear, consume, func
 from pythoc.builtin_entities.instantiate import instantiate
 from pythoc.logger import set_raise_on_error
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 
 set_raise_on_error(True)
 

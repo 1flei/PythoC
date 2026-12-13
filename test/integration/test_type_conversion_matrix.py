@@ -13,8 +13,9 @@ from llvmlite import binding
 
 from pythoc import (
     array, compile, const, f32, f64, func, i8, i32, i64, meta, ptr, refined,
-    simd, simd_reduce_add, struct, u1, u32, union, void, volatile,
+    simd, struct, u1, u32, union, void, volatile,
 )
+from pythoc.ops import simd_reduce_add
 from pythoc import bool as pc_bool
 from pythoc.builtin_entities.enum import _create_enum_type
 from pythoc.builtin_entities.struct import create_struct_type

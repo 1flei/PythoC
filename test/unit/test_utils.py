@@ -5,10 +5,10 @@ Unit tests for utility functions
 import unittest
 from llvmlite import ir, binding
 
-from pythoc.utils import (
-    analyze_function, get_llvm_version, validate_ir,
-    create_build_info, normalize_suffix
+from pythoc.utils.test_utils import (
+    analyze_function, get_llvm_version, validate_ir, create_build_info,
 )
+from pythoc.utils.naming import normalize_suffix
 
 
 class TestAnalyzeFunction(unittest.TestCase):

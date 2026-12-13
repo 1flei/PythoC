@@ -12,7 +12,8 @@ from pythoc import array, compile, const, func, i32, i64, nullptr, ptr, refined,
 from pythoc.builtin_entities.enum import _create_enum_type
 from pythoc.builtin_entities.python_type import PythonType
 from pythoc.builtin_entities.struct import create_struct_type
-from pythoc.build.output_manager import clear_failed_group, flush_all_pending_outputs
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.logger import set_raise_on_error
 from pythoc.session import CompileSession
 from pythoc.target_layout import default_target_triple
@@ -708,7 +709,8 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertNotIn('load i32,', emitted)
 
     def test_simd_store_rejects_const_and_refined_pointees(self):
-        from pythoc import simd, simd_store
+        from pythoc import simd
+        from pythoc.ops import simd_store
 
         @compile(suffix='relation_simd_const_store')
         def invalid(address: ptr[const[i32]]) -> i32:
@@ -727,7 +729,8 @@ class TypeRelationsTest(unittest.TestCase):
 
     def test_simd_volatile_accesses_survive_pcir(self):
         os.chdir(self.tmp_path)
-        from pythoc import simd, simd_load, simd_store, simd_reduce_add, volatile
+        from pythoc import simd, volatile
+        from pythoc.ops import simd_load, simd_store, simd_reduce_add
 
         @compile(suffix='relation_simd_volatile')
         def access(address: ptr[volatile[i32]]) -> i32:
@@ -741,7 +744,7 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertIn('store volatile <4 x i32>', emitted)
 
     def test_atomic_store_rejects_const_target(self):
-        from pythoc import atomic_store
+        from pythoc.ops import atomic_store
 
         @compile(suffix='relation_atomic_const_store')
         def invalid(address: ptr[const[i32]]) -> i32:
@@ -760,7 +763,8 @@ class TypeRelationsTest(unittest.TestCase):
         self._reject(invalid, 'expected a pointer to i32')
 
     def test_atomic_cas_checks_expected_pointer_type(self):
-        from pythoc import atomic_cas, u32
+        from pythoc import u32
+        from pythoc.ops import atomic_cas
 
         @compile(suffix='relation_atomic_expected_pointer')
         def invalid(address: ptr[i32], expected: ptr[u32]) -> i32:
@@ -769,7 +773,7 @@ class TypeRelationsTest(unittest.TestCase):
         self._reject(invalid, 'expected pointer must have the same value type')
 
     def test_atomic_rmw_cannot_invalidate_refinement(self):
-        from pythoc import atomic_fetch_add
+        from pythoc.ops import atomic_fetch_add
         checked = refined[i64, 'checked']
 
         @compile(suffix='relation_atomic_refined_rmw')
@@ -779,7 +783,8 @@ class TypeRelationsTest(unittest.TestCase):
         self._reject(invalid, 'unsupported atomic add')
 
     def test_atomic_rejects_unsupported_integer_width(self):
-        from pythoc import atomic_load, i24
+        from pythoc import i24
+        from pythoc.ops import atomic_load
 
         @compile(suffix='relation_atomic_width')
         def invalid(address: ptr[i24]) -> i32:
@@ -789,7 +794,10 @@ class TypeRelationsTest(unittest.TestCase):
 
     def test_volatile_atomics_and_cas_failure_writeback_survive_pcir(self):
         os.chdir(self.tmp_path)
-        from pythoc import atomic_load, atomic_store, atomic_fetch_add, atomic_cas, volatile
+        from pythoc import volatile
+        from pythoc.ops import (
+            atomic_load, atomic_store, atomic_fetch_add, atomic_cas,
+        )
 
         @compile(suffix='relation_atomic_volatile_pcir')
         def access() -> i32:
@@ -1262,7 +1270,7 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertIn('load volatile i32', str(access._func_info.llvm_function))
 
     def test_atomic_store_cannot_hide_const_behind_refinement(self):
-        from pythoc import atomic_store
+        from pythoc.ops import atomic_store
         checked = refined[const[i32], 'atomic_const_base']
 
         @compile(suffix='relation_atomic_refinement_const_base')

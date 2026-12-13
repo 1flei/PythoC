@@ -246,7 +246,7 @@ class GateAliasPlaceholder:
 # A placeholder occupies the registry entry first (generated-code pattern:
 # a typedef-forwarding module registers its placeholder before the module
 # with the real layout executes).
-from pythoc import mark_type_defined as _mark_type_defined
+from pythoc.forward_ref import mark_type_defined as _mark_type_defined
 _mark_type_defined("GateAliasTarget", GateAliasPlaceholder)
 
 

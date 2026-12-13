@@ -117,7 +117,8 @@ class TestCaptureCallerSymbols(unittest.TestCase):
 
     def test_compile_retains_only_needed_globals(self):
         from types import FunctionType
-        from pythoc import CompileSession, compile, i32
+        from pythoc import compile, i32
+        from pythoc.session import CompileSession
 
         def definition(value: i32) -> i32:
             return value

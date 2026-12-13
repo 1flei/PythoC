@@ -4,7 +4,8 @@ import ast
 import unittest
 
 from llvmlite import ir
-from pythoc import CompileSession, array, enum, i32, struct
+from pythoc import array, enum, i32, struct
+from pythoc.session import CompileSession
 from pythoc.ast_visitor.varargs import resolve_varargs
 from pythoc.call_normalization import (
     NormalizedCallArgs, build_kwargs_carrier, build_varargs_carrier,

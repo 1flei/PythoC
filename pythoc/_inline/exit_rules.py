@@ -349,7 +349,7 @@ class YieldExitRule(ExitPointRule):
         type conversion) is handled by the unified ``_yield_exit_template``;
         ``_fold_const_if`` eliminates dead branches at instantiation time.
         """
-        from ..utils import get_next_id
+        from ..utils.id_generator import get_next_id
 
         # return [expr] in the generator body -> exhaust the iterator.
         if isinstance(exit_node, ast.Return):

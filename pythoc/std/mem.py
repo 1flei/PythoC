@@ -55,6 +55,9 @@ from pythoc.libc.stdlib import (
 )
 
 
+__all__ = ['DefaultMem', 'MemProof']
+
+
 # ============================================================
 # MemProof - refined linear type for memory tracking
 # ============================================================

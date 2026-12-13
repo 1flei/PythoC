@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 pythoc.decorators package facade
-- Re-exports public API: compile, inline, jit, extern, ExternFunctionWrapper, helpers
-- Internals live in sibling modules: runtime, structs, extern, inline, jit, mangling
+- Re-exports public API: compile, inline, extern, ExternFunctionWrapper, helpers
+- Internals live in sibling modules: runtime, structs, extern, inline, mangling
 """
 from functools import wraps
 import inspect
@@ -22,7 +22,6 @@ from .extern import (
     ExternGlobal,
 )
 from .inline import inline
-from .jit import jit
 from .mangling import mangle_function_name as _mangle_function_name
 from .compile import compile
 

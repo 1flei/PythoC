@@ -16,13 +16,16 @@ from llvmlite import binding, ir
 
 import pythoc
 from pythoc import (
-    alias_global, array, compile, extern_global, func, i8, i32, pc_literal, ptr, static, struct,
-    thread_local, u8, u32, u64, union, void,
+    alias_global, array, compile, extern_global, func, i8, i32, ptr, static,
+    struct, thread_local, u8, u32, u64, union, void,
 )
+from pythoc.builtin_entities.pc_literal import pc_literal
 from pythoc.artifact import LinkPlan
 from pythoc.artifact.native_directives import indirect_function
+from pythoc.build import flush_all_pending_outputs
 from pythoc.decorators.class_statics import _StaticMember
 from pythoc.logger import logger
+from pythoc.session import CompileSession
 from pythoc.utils.cc_utils import compile_c_to_object
 from pythoc.utils.link_utils import link_files
 
@@ -335,7 +338,8 @@ class DefinedGlobalTest(unittest.TestCase):
             directory = Path(temporary)
             (directory / 'check.py').write_text('''\
 from pathlib import Path
-from pythoc import alias_global, compile, flush_all_pending_outputs, i32, static
+from pythoc import alias_global, compile, i32, static
+from pythoc.build import flush_all_pending_outputs
 from pythoc.build.output_manager import get_output_manager
 
 @compile
@@ -360,7 +364,7 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
 
     def test_duplicate_alias_points_to_second_declaration(self):
         output = StringIO()
-        with (pythoc.CompileSession(), patch.object(logger, 'raise_on_error', True),
+        with (CompileSession(), patch.object(logger, 'raise_on_error', True),
               redirect_stderr(output), self.assertRaisesRegex(ValueError, 'Duplicate definition')):
             @compile
             class First:
@@ -372,12 +376,12 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
 
             alias_global('pc_duplicate_data', First.pc_duplicate_data)
             alias_global('pc_duplicate_data', Second.pc_duplicate_data)
-            pythoc.flush_all_pending_outputs()
+            flush_all_pending_outputs()
         self.assertRegex(output.getvalue(), r'\[test_defined_global.py:\d+\] Duplicate definition')
 
     def test_indirect_function_conflicts_with_an_ordinary_alias(self):
         for indirect_first in (False, True):
-            with (self.subTest(indirect_first=indirect_first), pythoc.CompileSession(),
+            with (self.subTest(indirect_first=indirect_first), CompileSession(),
                   patch.object(logger, 'raise_on_error', True)):
                 @compile
                 def implementation() -> i32:
@@ -408,7 +412,7 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
             entry: PackedField
 
         output = StringIO()
-        with (pythoc.CompileSession(), patch.object(logger, 'raise_on_error', True),
+        with (CompileSession(), patch.object(logger, 'raise_on_error', True),
               redirect_stderr(output), self.assertRaisesRegex(ValueError, 'relocation at offset 1')):
             @compile
             class PackedData:
@@ -419,11 +423,11 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
 
             alias_global('pc_packed_counter', PackedData.pc_packed_counter)
             alias_global('pc_packed_relocation', PackedData.pc_packed_relocation)
-            pythoc.flush_all_pending_outputs()
+            flush_all_pending_outputs()
         self.assertRegex(output.getvalue(), r'\[test_defined_global.py:\d+:\d+\] Union initializer')
 
     def test_alias_conflicts_with_a_function_definition(self):
-        with (pythoc.CompileSession(), patch.object(logger, 'raise_on_error', True),
+        with (CompileSession(), patch.object(logger, 'raise_on_error', True),
               self.assertRaisesRegex(ValueError, 'Conflicting declaration or definition')):
             @compile
             def pc_alias_function_collision() -> i32:
@@ -434,7 +438,7 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
                 counter: static[i32] = 7
 
             alias_global('pc_alias_function_collision', Globals.counter)
-            pythoc.flush_all_pending_outputs()
+            flush_all_pending_outputs()
 
     def test_conflicting_weak_declarations_are_rejected_in_both_orders(self):
         for weak in (True, False):
@@ -454,14 +458,14 @@ print(Path(manager.get_group(key)['obj_file']).stat().st_mtime_ns)
         def select(unused, *, initializer):
             return initializer
 
-        with (pythoc.CompileSession(), patch.object(logger, 'raise_on_error', True),
+        with (CompileSession(), patch.object(logger, 'raise_on_error', True),
               self.assertRaisesRegex(TypeError, 'inline zero-argument lambda')):
             @compile
             class Ambiguous:
                 pc_ambiguous_init: static[i32] = select(lambda: 11, initializer=lambda: 22)
 
             alias_global('pc_ambiguous_init', Ambiguous.pc_ambiguous_init)
-            pythoc.flush_all_pending_outputs()
+            flush_all_pending_outputs()
 
     def test_deferred_initializer_rejects_discarded_runtime_work(self):
         with tempfile.TemporaryDirectory(prefix='pc-static-runtime-') as temporary:

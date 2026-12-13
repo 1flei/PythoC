@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from pythoc import (
     compile, effect, enum, f64, i32, i64, inline, meta, poly, ptr, refined, static, typeof, u64,
 )
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from pythoc.std.vector import Vector
 from test.utils.test_utils import DeferredTestCase

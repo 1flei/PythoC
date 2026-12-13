@@ -8,7 +8,8 @@ import os
 from pathlib import Path
 import subprocess
 
-from pythoc import compile, compile_to_executable, extern, i32, ptr
+from pythoc import compile, extern, i32, ptr
+from pythoc.build import compile_to_executable
 from pythoc import callable_type, python_entry
 from pythoc.artifact import ArtifactRole, LinkPlan
 from pythoc.build.output_manager import get_output_manager

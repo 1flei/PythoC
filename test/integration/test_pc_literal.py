@@ -12,11 +12,9 @@ Tests the full pipeline:
 
 import unittest
 from pythoc import (
-    i8, i16, i32, i64,
-    u8, u16, u32, u64,
-    f32, f64, compile, struct,
-    pc_literal,
+    i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, compile, struct,
 )
+from pythoc.builtin_entities.pc_literal import pc_literal
 
 
 # =============================================================================

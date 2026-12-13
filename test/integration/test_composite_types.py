@@ -29,7 +29,7 @@ from pythoc.builtin_entities import void
 from pythoc.builtin_entities.struct import struct
 from pythoc.builtin_entities.union import union
 from pythoc.builtin_entities.enum import enum
-from pythoc.libc import printf
+from pythoc.libc.stdio import printf
 
 # Feature flags to track implementation status
 STRUCT_DECORATOR_WORKS = True

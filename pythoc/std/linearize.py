@@ -1,6 +1,11 @@
 """Build a proof type carrying a fixed acquire/release pair."""
 
-from pythoc import compile, linear, struct, consume, refined, assume, typeof, meta
+from pythoc import (
+    assume, compile, consume, linear, meta, refined, struct, typeof,
+)
+
+
+__all__ = ['linearize']
 
 
 def linearize(acquire_func, release_func, name=None):

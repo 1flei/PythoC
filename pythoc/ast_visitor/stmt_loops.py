@@ -201,7 +201,7 @@ class LoopsMixin:
 
     def _attach_genexp_yield_inline_info(self, for_node: ast.For, iter_val, genexp_ast: ast.GeneratorExp):
         """Attach replay-by-expansion yield-inline metadata for generator expressions."""
-        from ..utils import get_next_id
+        from ..utils.id_generator import get_next_id
         from .._inline.genexpr_builder import build_genexpr_yield_function_ast
 
         func_name = f"__pc_genexp_inline_{get_next_id()}"

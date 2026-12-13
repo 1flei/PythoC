@@ -122,10 +122,10 @@ def safe_usage() -> void:
 
 ### `move(t: linear) -> linear`
 
-`move` is a small helper in `pythoc.std.utility`:
+`move` transfers ownership of a linear value.
 
 ```python
-from pythoc.std.utility import move
+from pythoc import move
 
 @compile
 def example() -> void:
@@ -168,7 +168,7 @@ Direct assignment copies are rejected. Use `move` instead.
 
 ```python
 from pythoc import compile, linear, consume, void
-from pythoc.std.utility import move
+from pythoc import move
 
 @compile
 def ok_move() -> void:
@@ -496,7 +496,7 @@ Typical usage:
 ```python
 from pythoc import compile
 from pythoc.std.linear_wrapper import linear_wrap
-from pythoc.std.utility import move
+from pythoc import move
 from pythoc.libc.stdlib import malloc, free
 
 lmalloc, lfree = linear_wrap(malloc, free)

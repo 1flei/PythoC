@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 from pythoc import compile, extern, i32, u32, u64, ptr, void, nullptr, array, thread_local
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from test.utils.test_utils import DeferredTestCase
 
 

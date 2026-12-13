@@ -6,11 +6,11 @@ from types import SimpleNamespace
 import unittest
 
 from pythoc import (
-    assume, compile, func, i32, llvm_asm, offsetof, sizeof, struct,
-    typeof, u64,
+    assume, compile, func, i32, offsetof, sizeof, struct, typeof, u64,
 )
+from pythoc.ops import llvm_asm
 from pythoc import bool as pc_bool
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase
 

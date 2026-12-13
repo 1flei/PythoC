@@ -3,7 +3,7 @@
 import unittest
 
 from pythoc import compile, i8, i32, ptr
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.libc.string import strlen
 from pythoc.std.result import Result as ResultType
 from test.utils.test_utils import DeferredTestCase

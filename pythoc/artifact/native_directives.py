@@ -3,7 +3,7 @@
 import sys
 
 from llvmlite import ir
-from ..decorators.alias import _definition_target
+from ..decorators.alias import _definition_target, _is_source_only
 from ..ir_helpers import set_native_definition_properties
 from ..logger import logger
 from ..source import SourceLocation
@@ -11,6 +11,8 @@ from ..source import SourceLocation
 
 def definition_properties(target, *, alignment=None, section=None, used=False,
                           target_features=''):
+    if _is_source_only(target):
+        return
     node = SourceLocation.from_frame(sys._getframe(1))
     if alignment is not None and (
         type(alignment) is not int or alignment <= 0 or alignment & (alignment - 1)
@@ -39,7 +41,7 @@ def module_asm(text):
     """Register literal assembly in the source file's native group."""
     from ..build.output_manager import get_output_manager
     from ..decorators.compile import get_compiler
-    from ..utils import get_build_paths
+    from ..utils.path_utils import get_build_paths
 
     frame = sys._getframe(1)
     node = SourceLocation.from_frame(frame)

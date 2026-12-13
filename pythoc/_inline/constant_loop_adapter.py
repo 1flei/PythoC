@@ -33,7 +33,7 @@ import copy
 from typing import List, Optional, Any, Tuple, Dict, TYPE_CHECKING
 from dataclasses import dataclass
 
-from ..utils import get_next_id
+from ..utils.id_generator import get_next_id
 from ..logger import logger
 from ..valueref import ValueRef, wrap_python_constant
 from ..context import VariableInfo

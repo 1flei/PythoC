@@ -9,7 +9,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
-from pythoc import CompileSession, compile, effect, i32
+from pythoc import compile, effect, i32
+from pythoc.session import CompileSession
 from effect_lib import import_scope_lib as source
 from effect_lib.import_scope_lib import read_scalar as default_scalar
 from effect_lib.import_scope_lib import read_value as default_value

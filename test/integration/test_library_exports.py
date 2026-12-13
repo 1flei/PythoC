@@ -10,25 +10,9 @@ sys.path.insert(
 )
 
 from pythoc import (
-    array,
-    bool,
-    compile,
-    compile_to_dynamic_library,
-    compile_to_static_library,
-    export_c_headers,
-    enum,
-    f32,
-    f64,
-    func,
-    i8,
-    i32,
-    i64,
-    ptr,
-    seq,
-    struct,
-    u16,
-    union,
-    void,
+    array, bool, compile, compile_to_dynamic_library, compile_to_static_library,
+    enum, export_c_headers, f32, f64, func, i8, i32, i64, ptr, seq, struct,
+    u16, union, void,
 )
 from pythoc.utils.cc_utils import find_available_cc
 from pythoc.utils.link_utils import (

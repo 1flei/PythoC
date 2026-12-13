@@ -422,7 +422,8 @@ def test_consume_dict_literal():
 # Error cases
 # ============================================================================
 
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 import os
 
 def test_error_dual_not_consumed():

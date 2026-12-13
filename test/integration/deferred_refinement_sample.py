@@ -4,7 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from pythoc import assume, bool, compile, compile_to_executable, i32, inline, ptr, refine, typeof
+from pythoc import assume, bool, compile, i32, inline, ptr, refine, typeof
+from pythoc.build import compile_to_executable
 from pythoc.build.output_manager import get_output_manager
 from pythoc.python_call import ensure_callable_extension
 from pythoc.std.refinement import nonnull

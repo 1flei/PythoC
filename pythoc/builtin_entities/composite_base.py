@@ -273,7 +273,7 @@ class CompositeType(BuiltinType):
         """
         from ..type_resolver import TypeResolver
         from ..decorators.annotation_resolver import build_annotation_namespace
-        from ..utils import normalize_suffix
+        from ..utils.naming import normalize_suffix
         import sys
         
         # Extract struct fields from annotations

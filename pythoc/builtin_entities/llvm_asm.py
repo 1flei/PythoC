@@ -7,7 +7,7 @@ instructions that cannot be expressed in the normal type system.
 
 Usage:
 
-    from pythoc import llvm_asm
+    from pythoc.ops import llvm_asm
 
     # Simple side-effect (no inputs/outputs):
     @compile

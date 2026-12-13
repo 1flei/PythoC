@@ -4,7 +4,8 @@ import os
 import subprocess
 import sys
 
-from pythoc import compile, compile_to_executable, i32, u64
+from pythoc import compile, i32, u64
+from pythoc.build import compile_to_executable
 from pythoc.std.hash import key_functions
 from pythoc.utils.link_utils import get_executable_extension
 

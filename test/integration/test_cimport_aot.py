@@ -134,7 +134,7 @@ def main() -> i32:
 
 
 if __name__ == '__main__':
-    from pythoc import compile_to_executable
+    from pythoc.build import compile_to_executable
     compile_to_executable(output_path={exe_path!r})
 '''.format(fixture_dir=_fixture_dir, exe_path=_EXE_PATH)
 

@@ -15,7 +15,8 @@ import os
 import ast
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
-from pythoc import CompileSession, compile, effect, i32, i64, meta
+from pythoc import compile, effect, i32, i64, meta
+from pythoc.session import CompileSession
 
 
 # ============================================================================
@@ -480,7 +481,7 @@ def test_generated_parameter_cannot_clobber_a_caller_binding():
         caller_context=ScopeContext({'value_inline_7'}),
         exit_rule=ReturnExitRule(result_var='answer'))
     original = ast.dump(source)
-    with patch('pythoc.utils.get_next_id', return_value=7):
+    with patch('pythoc.utils.id_generator.get_next_id', return_value=7):
         result = expand_inline(request)
     syntax = ast.parse('def check():\n    value_inline_7 = 99').body[0]
     syntax.body += result.stmts

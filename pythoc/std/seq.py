@@ -9,6 +9,10 @@ from ..builtin_entities.types import i32
 from ..decorators.compile import compile
 from ..source import _diagnose_expansion_at_call
 
+
+__all__ = []
+
+
 @compile
 @_diagnose_expansion_at_call
 def counter(end: i32) -> i32:

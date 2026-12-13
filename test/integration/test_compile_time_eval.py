@@ -11,7 +11,8 @@ they are compiled before any native execution happens.
 import os
 import unittest
 from pythoc import compile, i32, i64, f64
-from pythoc.build.output_manager import flush_all_pending_outputs, clear_failed_group
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.logger import set_raise_on_error
 from test.utils.test_utils import expect_error
 

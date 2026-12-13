@@ -15,7 +15,8 @@ import weakref
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
-from pythoc import CompileSession, effect, i32, meta
+from pythoc import effect, i32, meta
+from pythoc.session import CompileSession
 from pythoc._pc_intrinsics import _get_bound_value
 from pythoc.meta.fragment import Fragment
 from pythoc.meta.generated import GeneratedFunction, MetaArtifact, func, artifact

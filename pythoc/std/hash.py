@@ -13,6 +13,9 @@ from pythoc.source import SourceLocation
 from pythoc.type_descriptor import format_type, same_type
 
 
+__all__ = ['key_functions']
+
+
 # Constants from Abseil's MixingHashState.  kStaticRandomData[0] is used as a
 # fixed seed; the multiplier kMul is chosen so that the 128-bit product spreads
 # entropy across all output bits.

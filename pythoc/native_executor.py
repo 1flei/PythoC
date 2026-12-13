@@ -14,7 +14,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Set
 from llvmlite import ir
 
 from .utils.link_utils import get_shared_lib_extension
-from .build import BuildCache, get_dependency_tracker
+from .build.cache import BuildCache
+from .build.deps import get_dependency_tracker
 from .logger import logger
 
 
@@ -184,7 +185,7 @@ class MultiSOExecutor:
             Loaded library handle
         """
         # Flush all pending output files before loading
-        from .decorators.compile import flush_all_pending_outputs
+        from .build import flush_all_pending_outputs
         flush_all_pending_outputs()
         
         # Filter out self-dependencies (a library shouldn't depend on itself)

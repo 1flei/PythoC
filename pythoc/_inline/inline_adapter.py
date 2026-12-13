@@ -25,7 +25,7 @@ from .exit_rules import ReturnExitRule
 from .scope_analyzer import ScopeContext, build_caller_context
 from ..valueref import ValueRef, wrap_value
 from ..logger import logger
-from ..utils import get_next_id
+from ..utils.id_generator import get_next_id
 from .arguments import bind_argument_values
 from .names import visitor_expansion_names
 

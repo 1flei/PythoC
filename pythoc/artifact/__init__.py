@@ -1,6 +1,6 @@
 """Public native artifact planning and loading API."""
 
-from .build import build_artifact, plan_artifact_tasks
+from .build import build_artifact
 from .link_plan import LinkPlan
 from .model import (
     ArtifactKind,
@@ -26,5 +26,4 @@ __all__ = [
     "LoadedArtifact",
     "NativeArtifact",
     "build_artifact",
-    "plan_artifact_tasks",
 ]

@@ -28,8 +28,8 @@ sys.path.insert(
 from pythoc import (
     compile, extern, i32, i64, f32, f64, u8, u64, ptr, i8, void, struct,
     va_start, va_arg, va_end,
-    flush_all_pending_outputs,
 )
+from pythoc.build import flush_all_pending_outputs
 from pythoc.libc.stdio import printf
 from pythoc.native_executor import get_multi_so_executor
 

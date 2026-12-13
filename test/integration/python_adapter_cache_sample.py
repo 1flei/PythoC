@@ -3,7 +3,8 @@
 import json
 import os
 
-from pythoc import compile, compile_to_python_extension, i64
+from pythoc import compile, i64
+from pythoc.build import compile_to_python_extension
 from pythoc.python_adapter import (
     _adapter_group_key,
     _adapter_group_object,

@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 import pythoc
 from pythoc import compile, consume, enum, f64, i32, inline, linear, poly, static, void
-from pythoc.build.output_manager import get_output_manager, flush_all_pending_outputs
+from pythoc.build.output_manager import get_output_manager
+from pythoc.build import flush_all_pending_outputs
 
 
 FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'poly_inline.py'

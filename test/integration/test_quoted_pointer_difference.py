@@ -3,7 +3,7 @@
 import unittest
 
 from pythoc import array, compile, i8, i32, i64, ptr, void
-from pythoc.build.output_manager import flush_all_pending_outputs
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 from test.utils.test_utils import DeferredTestCase
 from fixtures.quoted_pointer_difference.model import PointerDiffRecord as ImportedRecord

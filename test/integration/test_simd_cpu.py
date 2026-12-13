@@ -8,25 +8,11 @@ import unittest
 from llvmlite import binding
 
 from pythoc import (
-    array,
-    compile,
-    f32,
-    i32,
-    i64,
-    ptr,
-    seq,
-    simd,
-    simd_bf16_dot,
-    simd_bf16_dot_packed,
-    simd_f32_to_bf16,
-    simd_fma,
-    simd_load,
-    simd_reduce_add,
-    simd_reduce_max,
-    simd_store,
-    static,
-    u16,
-    u32,
+    array, compile, f32, i32, i64, ptr, seq, simd, static, u16, u32,
+)
+from pythoc.ops import (
+    simd_bf16_dot, simd_bf16_dot_packed, simd_f32_to_bf16, simd_fma,
+    simd_load, simd_reduce_add, simd_reduce_max, simd_store,
 )
 from pythoc.compiler import target_machine_identity
 

@@ -71,7 +71,7 @@ def address_volatile() -> i32:
 
 class TestPointerAddressEvaluation(unittest.TestCase):
     def test_address_does_not_read_volatile_storage(self):
-        from pythoc import flush_all_pending_outputs
+        from pythoc.build import flush_all_pending_outputs
         from pythoc.build.output_manager import get_output_manager
 
         flush_all_pending_outputs()

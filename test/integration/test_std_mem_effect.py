@@ -8,7 +8,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from pythoc import compile, effect, i32, i64, u8, u64, ptr, void, static, nullptr
-from pythoc.build.output_manager import clear_failed_group, flush_all_pending_outputs
+from pythoc.build.output_manager import clear_failed_group
+from pythoc.build import flush_all_pending_outputs
 from pythoc.libc.string import memcpy
 from pythoc.std.map import FlatHashMap
 from pythoc.std.mem import DefaultMem

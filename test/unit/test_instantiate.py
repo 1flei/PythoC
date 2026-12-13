@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from llvmlite import ir
 
-from pythoc import CompileSession, array, f64, i32, struct
+from pythoc import array, f64, i32, struct
+from pythoc.session import CompileSession
 from pythoc._inline.closure_capture import snapshot_closure_captures
 from pythoc._inline.definition_bindings import materialize_definition_symbols
 from pythoc._inline.state_field_rewriter import (

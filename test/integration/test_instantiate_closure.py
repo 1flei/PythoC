@@ -9,9 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from pythoc import (
-    CompileSession, array, bool, compile, consume, defer, f64, i32, i64, linear, move, ptr,
+    array, bool, compile, consume, defer, f64, i32, i64, linear, move, ptr,
     struct, union, void,
 )
+from pythoc.session import CompileSession
 from pythoc.builtin_entities.instantiate import instantiate
 from pythoc.logger import logger
 
