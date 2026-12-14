@@ -18,7 +18,7 @@ from ..decorators.inline import _declared_inline_return_type, inline
 from ..literal_protocol import get_sequence_elements
 from ..logger import logger
 from ..session import CompileSession
-from ..source import SourceLocation, _diagnose_expansion_at_call
+from ..source import SourceLocation
 from ..type_converter import TypeConverter
 from ..type_descriptor import (
     _callable_type, _missing_refinement_constraints, _refinement_chain,
@@ -57,6 +57,8 @@ def _refinement_steps(known, source_base, layers, base):
 
 
 def _return_type(target):
+    if getattr(target, '_is_yield_generated', False):
+        logger.error('poly yield functions require compile-time dispatch', exc_type=TypeError)
     if getattr(target, '_is_inline', False):
         return _declared_inline_return_type(target)
     return _callable_type(target).return_type
@@ -91,7 +93,9 @@ class _Template:
                 logger.error(error, node=node, template=f'{self.name}{_type_list(arg_types)}')
             if target is NotImplemented:
                 target = None
-            elif not getattr(target, '_is_inline', False) and _callable_type(target) is None:
+            elif (not getattr(target, '_is_inline', False)
+                  and not getattr(target, '_is_yield_generated', False)
+                  and _callable_type(target) is None):
                 logger.error(f'poly template {self.name}{_type_list(arg_types)} must return '
                              'a compiled or @inline function, or NotImplemented',
                              node=node, exc_type=TypeError)
@@ -115,8 +119,7 @@ class poly:
         node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
         self._signatures(node)
 
-        @inline
-        @_diagnose_expansion_at_call
+        @inline(diagnose_at_call=True)
         def _call(*args):
             return self._select(args)(*args)
 
@@ -134,7 +137,7 @@ class poly:
     def append_template(self, factory):
         """Register factory(*argument_types), tried after overloads, newest first.
 
-        Return a compiled or inline implementation, or NotImplemented to decline.
+        Return a compiled, yield or inline implementation, or NotImplemented to decline.
         Factories specialize once per type tuple and effect suffix in a session.
         An inline implementation expands in the caller. A factory that defines a
         native function follows normal @compile timing and suffix rules.

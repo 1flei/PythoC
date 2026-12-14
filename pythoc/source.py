@@ -85,9 +85,3 @@ def _source_expression(node):
     if isinstance(node, ast.Attribute):
         return f'{_source_expression(node.value)}.{node.attr}'
     return ast.unparse(node)
-
-
-def _diagnose_expansion_at_call(function):
-    """Mark a library expansion whose implementation validates a caller's use."""
-    function._pc_diagnose_expansion_at_call = True
-    return function

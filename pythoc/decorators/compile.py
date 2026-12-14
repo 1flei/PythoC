@@ -408,7 +408,7 @@ def get_compiler(source_file, user_globals, has_suffix=False):
 
 def compile(func_or_class=None, suffix=None, attrs=None,
             linkage=None, _effect_suffix=None, _effect_scope=_SCOPE_NOT_PROVIDED,
-            *, visibility=None, native_abi=None):
+            *, visibility=None, native_abi=None, diagnose_at_call=False):
     """
     Compile a Python function or class to native code.
     
@@ -432,6 +432,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
         visibility: Export visibility of a function definition on supporting
                targets. Accepts 'default', 'hidden', or 'protected'.
         native_abi: Use an explicit NativeABI with the annotated carrier types.
+        diagnose_at_call: Report yield expansion errors at the caller instead of the definition.
         _effect_suffix: Internal parameter for effect override (from with effect(suffix=X)).
                 This IS contagious - propagates to transitive calls that use effects.
         _effect_scope: Internal parameter for transitive effect compilation.
@@ -492,7 +493,8 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                                 linkage=linkage,
                                 visibility=visibility,
                                 native_abi=native_abi,
-                                static_linkage=static_linkage)
+                                static_linkage=static_linkage,
+                                diagnose_at_call=diagnose_at_call)
         return decorator
 
     return _compile_impl(func_or_class, option_node,
@@ -504,7 +506,8 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                         linkage=linkage,
                         visibility=visibility,
                         native_abi=native_abi,
-                        static_linkage=static_linkage)
+                        static_linkage=static_linkage,
+                        diagnose_at_call=diagnose_at_call)
 
 
 def _compile_impl(func_or_class, option_node,
@@ -516,7 +519,8 @@ def _compile_impl(func_or_class, option_node,
                   linkage=None,
                   visibility=None,
                   native_abi=None,
-                  static_linkage='weak_odr'):
+                  static_linkage='weak_odr',
+                  diagnose_at_call=False):
     """Internal implementation of compile decorator.
     
     Uses 4-tuple group_key: (source_file, scope, compile_suffix, effect_suffix)
@@ -541,6 +545,9 @@ def _compile_impl(func_or_class, option_node,
     from ..session import CompileSession
     session = CompileSession.current()
     if inspect.isclass(func_or_class):
+        if diagnose_at_call:
+            logger.error('diagnose_at_call requires a function with yield',
+                         node=option_node, exc_type=TypeError)
         if native_abi is not None:
             logger.error('native_abi applies only to functions',
                          node=option_node, exc_type=TypeError)
@@ -595,6 +602,9 @@ def _compile_impl(func_or_class, option_node,
     from ..call_normalization import native_positional_parameters
 
     yield_analyzer = analyze_yield_function(func_ast)
+    if diagnose_at_call and not yield_analyzer:
+        logger.error('diagnose_at_call requires a function with yield',
+                     node=option_node, exc_type=TypeError)
     if yield_analyzer and visibility is not None:
         logger.error('Native visibility requires a standalone function',
                      node=option_node, exc_type=TypeError)
@@ -624,6 +634,7 @@ def _compile_impl(func_or_class, option_node,
     actual_func_name = func.__name__
 
     if yield_analyzer:
+        func_ast._pc_diagnose_expansion_at_call = diagnose_at_call
         set_ast_source(func_ast, diagnostic_source)
         from .visible import get_all_accessible_symbols
         transform_globals = get_all_accessible_symbols(

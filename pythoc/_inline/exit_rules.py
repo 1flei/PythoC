@@ -124,6 +124,18 @@ def _yield_label_operand(name, *, definition):
     return operand
 
 
+def copy_loop_body(statements, names):
+    """Give each copy fresh local yield labels and keep enclosing targets."""
+    body = copy.deepcopy(statements)
+    operands = [node for stmt in body for node in ast.walk(stmt)
+                if hasattr(node, '_pc_yield_label_definition')]
+    renamed = {node.value: names.fresh(node.value) for node in operands
+               if node._pc_yield_label_definition}
+    for node in operands:
+        node.value = renamed.get(node.value, node.value)
+    return body
+
+
 # ---------------------------------------------------------------------------
 # Base class
 # ---------------------------------------------------------------------------
@@ -317,17 +329,6 @@ class YieldExitRule(ExitPointRule):
                     rebindings.update(dict.fromkeys(iter_rebinding_names(target)))
         return tuple(rebindings)
 
-    def _copy_consumer(self):
-        """Give each copy fresh local yield labels and keep enclosing targets."""
-        body = copy.deepcopy(self.loop_body)
-        operands = [node for stmt in body for node in ast.walk(stmt)
-                    if hasattr(node, '_pc_yield_label_definition')]
-        renamed = {node.value: self.names.fresh(node.value) for node in operands
-                   if node._pc_yield_label_definition}
-        for node in operands:
-            node.value = renamed.get(node.value, node.value)
-        return body
-
     def get_exit_node_types(self) -> Tuple[type, ...]:
         # Yield expressions, plus Return: a return in the generator body ends
         # iteration.  Expr nodes containing Yield are handled specially in
@@ -394,7 +395,7 @@ class YieldExitRule(ExitPointRule):
         target = copy.deepcopy(self.loop_var) if has_value else "_unused"
 
         # Prepare loop body (transform break/continue if needed)
-        loop_body = self._copy_consumer()
+        loop_body = copy_loop_body(self.loop_body, self.names)
         if self._body_has_break_or_continue and self.after_else_label:
             loop_body = [
                 _transform_break_continue_scoped(stmt, self.after_else_label, yield_label)

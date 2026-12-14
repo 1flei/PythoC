@@ -105,6 +105,12 @@ class YieldInlineAdapter:
             after_else_label=after_else_label,
             gen_done_label=gen_done_label,
         )
+        # A previous loop inferred its own target type. Only user bindings
+        # constrain the type of a subsequent loop with the same target.
+        for _, target in exit_rule.loop_bindings:
+            binding = self.visitor.scope_manager.lookup_variable(target.id)
+            if binding is not None and binding.source == 'yield_target':
+                caller_context.available_vars.discard(target.id)
 
         # Get callee's globals for kernel
         callee_globals = None

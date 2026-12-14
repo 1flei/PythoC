@@ -7,7 +7,7 @@ from ..logger import logger
 from ..source import SourceLocation, set_ast_source
 
 
-def inline(func=None, *, cls_method=False, method=False):
+def inline(func=None, *, cls_method=False, method=False, diagnose_at_call=False):
     """Decorator to mark a function for inline execution
     
     Can be used on standalone Python functions and class methods.
@@ -23,6 +23,7 @@ def inline(func=None, *, cls_method=False, method=False):
         method: If True, treats as instance method where first param is self (Python object).
             Creates handle_{func_name} classmethod that extracts self from args[0].
             Examples: self.iter_begin() -> handle_iter_begin
+        diagnose_at_call: Report expansion errors at the caller instead of the definition.
     
     Examples:
         @inline
@@ -54,8 +55,7 @@ def inline(func=None, *, cls_method=False, method=False):
         except (SyntaxError, IndexError) as error:
             logger.error(error, node=SourceLocation(filename, start_line))
         set_ast_source(func_ast, (filename, start_line - 1))
-        func_ast._pc_diagnose_expansion_at_call = getattr(
-            f, '_pc_diagnose_expansion_at_call', False)
+        func_ast._pc_diagnose_expansion_at_call = diagnose_at_call
         if not isinstance(func_ast, ast.FunctionDef):
             logger.error(f'Expected function definition, got {type(func_ast).__name__}',
                          node=func_ast, exc_type=ValueError)

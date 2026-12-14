@@ -17,7 +17,7 @@ from ..builtin_entities.unreachable import _require_unreachable
 from ..effect import effect
 from ..logger import logger
 from ..schema_protocol import is_linear_schema_type
-from ..source import SourceLocation, _diagnose_expansion_at_call
+from ..source import SourceLocation
 from ..type_descriptor import format_type, same_type
 from ..utils.id_generator import get_next_id
 from pythoc import compile, inline, label, goto_end
@@ -134,8 +134,7 @@ def Option(value_type, tag_type=i8, name=None):
             case option_type.NoneVal:
                 return fallback()
 
-    @inline
-    @_diagnose_expansion_at_call
+    @inline(diagnose_at_call=True)
     def option_from_result(r, drop_error=None) -> option_type:
         source = _conversion_source(typeof(r), 'result', value_type, drop_error)
         match r:
@@ -210,8 +209,7 @@ def Result(ok_type, err_type, tag_type=i8, name=None):
     def result_err(e: err_type) -> result_type:
         return result_type(result_type.Err, e)
 
-    @compile(suffix=(suffix_base, "bind"))
-    @_diagnose_expansion_at_call
+    @compile(suffix=(suffix_base, "bind"), diagnose_at_call=True)
     def result_bind(r: result_type) -> ok_type:
         match r:
             case (result_type.Ok, value):
@@ -229,8 +227,7 @@ def Result(ok_type, err_type, tag_type=i8, name=None):
                     slot()[0] = err_value
                     goto_end(failure_exit)
 
-    @inline
-    @_diagnose_expansion_at_call
+    @inline(diagnose_at_call=True)
     def result_do(
         genexp,
         _result_type=result_type,
@@ -260,8 +257,7 @@ def Result(ok_type, err_type, tag_type=i8, name=None):
             case (result_type.Err, error):
                 return fallback(error)
 
-    @inline
-    @_diagnose_expansion_at_call
+    @inline(diagnose_at_call=True)
     def result_from_option(o, error: err_type) -> result_type:
         _require_copyable_error(err_type)
         source = _conversion_source(typeof(o), 'option', ok_type)
@@ -271,8 +267,7 @@ def Result(ok_type, err_type, tag_type=i8, name=None):
             case source.NoneVal:
                 return result_err(error)
 
-    @inline
-    @_diagnose_expansion_at_call
+    @inline(diagnose_at_call=True)
     def result_from_option_else(o, make_error) -> result_type:
         source = _conversion_source(typeof(o), 'option', ok_type)
         match o:

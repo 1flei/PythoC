@@ -168,8 +168,10 @@ class AssignmentsMixin:
         if node.value is not None:
             value_ir = self._assignment_ir_value(rvalue, llvm_type)
             initialize_storage(self.builder, value_ir, var_addr, pc_type)
+        yield_target = getattr(node, '_inline_slot', None) == 'yield_target'
         self.declare_variable(name=var_name, type_hint=pc_type, node=node, alloca=var_addr,
-                              source="annotation", line_number=node.lineno, value_ref=rvalue)
+                              source='yield_target' if yield_target else 'annotation',
+                              line_number=node.lineno, value_ref=rvalue, allow_redeclare=yield_target)
 
     def _declare_local_static(self, node, name, pc_type):
         from ..ir_helpers import (
@@ -232,7 +234,8 @@ class AssignmentsMixin:
         
         # Check if variable already exists in CURRENT scope - AnnAssign is declaration, not reassignment
         # Allow shadowing variables from outer scopes (C-like behavior)
-        if self.scope_manager.is_declared_in_current_scope(var_name):
+        yield_target = getattr(node, '_inline_slot', None) == 'yield_target'
+        if not yield_target and self.scope_manager.is_declared_in_current_scope(var_name):
             existing = self.scope_manager.lookup_variable(var_name)
             logger.error(
                 f"Cannot redeclare variable '{var_name}': already declared in this scope at line {existing.line_number} "
@@ -245,6 +248,10 @@ class AssignmentsMixin:
             logger.error("AnnAssign requires annotation", node=node)
 
         pc_type = self.get_pc_type_from_annotation(node.annotation)
+        if yield_target:
+            existing = self.scope_manager.lookup_variable(var_name)
+            if existing is not None and existing.type_hint is pc_type:
+                return
         if pc_type is None:
             import ast as ast_module
             annotation_str = ast_module.unparse(node.annotation) if hasattr(ast_module, 'unparse') else str(node.annotation)

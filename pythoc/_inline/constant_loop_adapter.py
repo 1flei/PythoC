@@ -39,8 +39,9 @@ from ..valueref import ValueRef, wrap_python_constant
 from ..context import VariableInfo
 from ..meta.template import _compiler_quote, const as meta_const
 from ..source import copy_ast_location
+from ..utils.ast_targets import iter_unpack_leaves
 from ._intrinsics import _PC_INTRINSICS
-from .exit_rules import _empty_label_block, _goto_begin, _goto_end
+from .exit_rules import _empty_label_block, _goto_begin, _goto_end, copy_loop_body
 from .names import visitor_expansion_names
 
 if TYPE_CHECKING:
@@ -148,6 +149,12 @@ class ConstantLoopAdapter:
             iter_var_names = list(iter_value_vars.values())
 
         # Build per-iteration fragments
+        target = copy.deepcopy(for_node.target)
+        for _, leaf in iter_unpack_leaves(target):
+            if isinstance(leaf, ast.Name):
+                previous = self.visitor.scope_manager.lookup_variable(leaf.id)
+                if previous is not None and previous.source == 'yield_target':
+                    leaf._pc_rebind = True
         iter_block_frags = []
         for i, _element in enumerate(elements):
             iter_label = names.fresh(f"_const_loop_iter_{loop_id}_{i}")
@@ -155,7 +162,7 @@ class ConstantLoopAdapter:
                 for_node.body, break_target, iter_label,
                 body_has_break, body_has_continue)
             binding = ast.Assign(
-                targets=[copy.deepcopy(for_node.target)],
+                targets=[copy.deepcopy(target)],
                 value=ast.Name(id=iter_value_vars[i], ctx=ast.Load()),
             )
             copy_ast_location(binding, element_nodes[i] if element_nodes is not None else for_node)
@@ -236,10 +243,11 @@ class ConstantLoopAdapter:
         body_has_continue: bool
     ) -> List[ast.stmt]:
         """Deep-copy + transform break/continue in loop body."""
+        body = copy_loop_body(body, self.visitor.expansion_names)
         if not body_has_break and not body_has_continue:
-            return [copy.deepcopy(s) for s in body]
+            return body
         transformer = _BreakContinueTransformer(break_target, continue_target)
-        return [transformer.visit(copy.deepcopy(s)) for s in body]
+        return [transformer.visit(s) for s in body]
 
 
 class _BreakContinueTransformer(ast.NodeTransformer):
