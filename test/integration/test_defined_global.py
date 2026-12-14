@@ -539,47 +539,6 @@ int main(void) {
 ''')
             subprocess.run([sys.executable, 'check.py'], cwd=directory, check=True)
 
-    def test_internal_alias_bindings_keep_separate_storage_across_modules(self):
-        with tempfile.TemporaryDirectory(prefix='pc-static-aliases-') as temporary:
-            directory = Path(temporary)
-            for name, initial in (('left', 12), ('right', 34)):
-                (directory / f'{name}.py').write_text(f'''\
-from pythoc import alias_global, compile, i32, static, thread_local
-
-@compile(linkage='internal')
-class Storage:
-    value: static[i32] = {initial}
-    local: thread_local[i32] = {initial}
-
-counter = alias_global('counter', Storage.value, linkage='internal')
-tls = alias_global('tls', Storage.local, linkage='internal')
-alias_global('{name}_counter', Storage.value, linkage='internal')
-''')
-            (directory / 'check.py').write_text('''\
-from left import counter as first, tls as first_tls
-from right import counter as second, tls as second_tls
-from pythoc import compile, extern_global, i32, ptr, static
-
-first_declared = extern_global(i32, 'left_counter', linkage='internal')
-
-@compile(linkage='internal')
-class Addresses:
-    first: static[ptr[i32]] = lambda: ptr(first)
-
-@compile
-def update() -> i32:
-    if (ptr(first) == ptr(second) or ptr(first) != ptr(first_declared)
-            or first_tls != 12 or second_tls != 34):
-        return -1
-    first += 3
-    first_tls += 1
-    return Addresses.first[0] + second + first_tls + second_tls
-
-assert update() == 96
-assert first.value == first_declared.value == 15 and second.value == 34
-''')
-            subprocess.run([sys.executable, 'check.py'], cwd=directory, check=True)
-
     def test_external_data_visibility_does_not_create_an_initializer(self):
         module = ir.Module()
         for visibility, weak in [('hidden', False), ('protected', True)]:

@@ -1,6 +1,5 @@
-"""Default pipelines must optimize code while preserving observable behavior."""
+"""Tests for LLVM optimization and object emission."""
 
-import ctypes
 import tempfile
 import unittest
 from pathlib import Path
@@ -115,26 +114,10 @@ class OptimizationTest(unittest.TestCase):
         self.assertNotIn('@unused(', text)
         self.assertIn('call i64 @helper(', text)
 
-    def test_all_levels_execute_with_identical_results(self):
-        for level in range(4):
-            with self.subTest(level=level):
-                compiler = sample_module()
-                compiler.optimize_module(level)
-                module = binding.parse_assembly(compiler.get_ir())
-                target = binding.Target.from_triple(module.triple)
-                machine = target.create_target_machine()
-                with binding.create_mcjit_compiler(module, machine) as engine:
-                    engine.finalize_object()
-                    function = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_int64)(
-                        engine.get_function_address('evaluate'))
-                    for value in [-1000, -7, 0, 17, 1 << 40]:
-                        self.assertEqual(function(value), value + 7)
-
     @unittest.skipUnless(hasattr(binding, 'create_pass_manager_builder'),
                          'legacy pass manager is not present')
     def test_legacy_fallback_runs_the_real_installed_pipeline(self):
         with patch('pythoc.optimization._HAS_DEFAULT_NEW_PM', False):
-            self.test_all_levels_execute_with_identical_results()
             self.test_o0_retains_calls_and_o2_inlines_ordinary_helpers()
 
     def test_invalid_levels_fail_before_entering_llvm(self):

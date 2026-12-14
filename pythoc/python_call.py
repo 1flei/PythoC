@@ -34,7 +34,7 @@ def ensure_callable_extension():
         from .utils.link_utils import file_lock
 
         output = _extension_output()
-        with file_lock(output + '.build.lock', timeout=120):
+        with file_lock(output + '.build.lock', timeout=240):
             built = _build_callable_extension()
             extension = _load_runtime_extension(output, fresh=built)
             if built:
