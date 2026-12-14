@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796449365498,
+  "lastUpdate": 1797211542662,
   "repoUrl": "https://github.com/1flei/PythoC",
   "entries": {
     "PythoC Performance": [
@@ -3904,6 +3904,40 @@ window.BENCHMARK_DATA = {
           {
             "name": "compile_speed",
             "value": 3.985,
+            "unit": "seconds/test"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "committer": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "distinct": true,
+          "id": "d31e8c178f9c09984a860af03fcde2c9bb85663b",
+          "message": "Update the impl of seq",
+          "timestamp": "2026-12-14T09:15:51+08:00",
+          "tree_id": "0676f2158ae905b61cd6de8082a972f2f1277805",
+          "url": "https://github.com/1flei/PythoC/commit/d31e8c178f9c09984a860af03fcde2c9bb85663b"
+        },
+        "date": 1797211542108,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "binary_tree",
+            "value": 1.15,
+            "unit": "PC/C ratio"
+          },
+          {
+            "name": "compile_speed",
+            "value": 2.066,
             "unit": "seconds/test"
           }
         ]
