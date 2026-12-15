@@ -317,6 +317,46 @@ class RecordTypeSemanticsTest(unittest.TestCase):
             prepare_type(record)
         self.assertEqual(collect.call_count, 1)
 
+    def test_open_pointer_reuses_validation_but_observes_late_conflict(self):
+        namespace = {}
+        owner = type('PointerTarget', (), {})
+        first = create_struct_type([i32], ['value'], python_class=owner)
+        conflict = create_struct_type([i64], ['value'], python_class=owner)
+        alias = TypeReference('LexicalAlias', namespace)
+        opaque = TypeReference('UnrelatedOpaque', namespace)
+        record = create_struct_type([ptr[first], ptr[alias], ptr[opaque]],
+                                    ['first', 'late', 'open'])
+        pointer = ptr[record]
+        graph = self.session.type_graph
+        with patch.object(graph, '_collect', wraps=graph._collect) as collect:
+            prepare_type(pointer)
+            prepare_type(pointer)
+            self.assertEqual(collect.call_count, 1)
+        self.assertNotIn(pointer, graph.prepared_types)
+        namespace['LexicalAlias'] = conflict
+        with self.assertRaisesRegex(TypeError, 'Conflicting PythoC record views'):
+            prepare_type(pointer)
+
+    def test_pointer_revisit_preserves_stronger_record_check(self):
+        alias = TypeReference('StillOpaque', {})
+        record = create_struct_type([ptr[alias]], ['edge'])
+        graph = self.session.type_graph
+        prepare_type(record)
+        prepare_type(ptr[record])
+        with patch.object(graph, '_collect', wraps=graph._collect) as collect:
+            prepare_type(record)
+        collect.assert_not_called()
+
+    def test_open_pointer_rechecks_changed_record_fields(self):
+        alias = TypeReference('OpaqueField', {})
+        record = create_struct_type([ptr[alias], i32], ['edge', 'value'],
+                                    python_class=type('MutableView', (), {}))
+        pointer = ptr[record]
+        prepare_type(pointer)
+        record._field_types[1] = i64
+        with self.assertRaisesRegex(TypeError, 'Conflicting PythoC record views'):
+            prepare_type(pointer)
+
     def test_anonymous_record_reuses_preparation_and_validation(self):
         reference = TypeReference('PendingAnonymousCacheTarget', {})
         record = create_struct_type([ptr[reference], i32], ['next', 'value'])

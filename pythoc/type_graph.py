@@ -423,8 +423,11 @@ class TypeGraph:
                 complete = not unresolved and not references
                 for identity, (view, _) in nodes.items():
                     if isinstance(view, type):
+                        # A pointer-only revisit cannot invalidate a successful
+                        # by-value check of the same fields in this revision.
+                        stored = identity in required or self._already_checked(view, revision, True)
                         self._checked[view] = (
-                            revision, identity in required,
+                            revision, stored,
                             _fields(view) if record_view(view) is not None else None,
                             complete,
                         )
@@ -576,7 +579,16 @@ class TypeGraph:
             pending.extend((child, need, depth, key, False)
                            for child, need in _layout_requirements(shape, children, stored))
         if seen:
-            self.validate(pc_type)
+            # Always walk open edges above: lexical aliases can resolve without
+            # a forward-ref notification. Once walked, an unchanged pointer
+            # root need not validate the entire recursive record graph again.
+            revision = self._revision()
+            if (not isinstance(pc_type, type) or not getattr(pc_type, '_is_pointer', False)
+                    or not incomplete
+                    or not all(isinstance(value, type)
+                               and self._already_checked(value, revision, key in required)
+                               for key, value in seen.items())):
+                self.validate(pc_type)
         # An opaque pointee may resolve on a later use. Keep preparing
         # types that depend on it and reuse the already frozen subgraphs.
         needs_resolution = list(incomplete)
