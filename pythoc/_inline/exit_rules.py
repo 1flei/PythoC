@@ -36,14 +36,13 @@ if TYPE_CHECKING:
 # any manual list-splicing on the Python side.
 
 @_compiler_quote
-def _return_exit_template(has_value, has_label, result_var, value, label,
-                          discard_result):
+def _return_exit_template(has_value, has_label, result_var, value, label, is_void):
     # Unified return-exit template.
     # has_value / has_label are meta.const(True/False); the PythoC compiler
     # eliminates the dead ``if False:`` branches at zero cost.
     if has_value:
-        if discard_result:
-            __pc_intrinsics.void(value)  # noqa: F821
+        if is_void:
+            __pc_intrinsics.check_void_return(value)  # noqa: F821
         else:
             result_var = __pc_intrinsics.move(value)  # noqa: F821
     if has_label:
@@ -54,6 +53,15 @@ def _return_exit_template(has_value, has_label, result_var, value, label,
 def _empty_typed_return(is_void):
     if not is_void:
         __pc_intrinsics.require_unreachable("Non-void function requires a return value")  # noqa: F821
+
+
+class _CheckVoidReturn:
+    defer_linear_transfer = True
+
+    def handle_call(self, visitor, func_ref, args, node):
+        value, = args
+        visitor.builder.check_void_return(value, node)
+        return value
 
 
 class _YieldTypeCoercion:
@@ -219,7 +227,7 @@ class ReturnExitRule(ExitPointRule):
         """
         self.result_var = result_var
         self.exit_label = exit_label
-        self.discard_result = None
+        self.is_void = None
 
     def get_exit_node_types(self) -> Tuple[type, ...]:
         return (ast.Return,)
@@ -262,14 +270,14 @@ class ReturnExitRule(ExitPointRule):
         statements = [] if has_value else self.check_empty_return()
         statements.extend(_return_exit_template(
             meta_const(has_value), meta_const(has_label), result_var, value, label,
-            copy.deepcopy(self.discard_result) if self.discard_result is not None else meta_const(False),
+            copy.deepcopy(self.is_void) if self.is_void is not None else meta_const(False),
         ).stmts)
         return statements
 
     def check_empty_return(self):
-        if self.discard_result is None:
+        if self.is_void is None:
             return []
-        return _empty_typed_return(copy.deepcopy(self.discard_result)).stmts
+        return _empty_typed_return(copy.deepcopy(self.is_void)).stmts
 
 
 # ---------------------------------------------------------------------------

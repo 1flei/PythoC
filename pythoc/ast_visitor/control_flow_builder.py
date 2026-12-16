@@ -480,6 +480,15 @@ class ControlFlowBuilder:
         self._required_unreachable[self._current_block_id] = (message, node)
         self.unreachable()
 
+    def check_void_return(self, value, node: ast.AST) -> bool:
+        """Allow a return expression only if it produces no value."""
+        from ..builtin_entities.types import void
+
+        if value.type_hint is void:
+            return True
+        self.require_unreachable("Void function cannot return a value", node)
+        return False
+
     def record_rejected_generator_filter(self, node):
         self._rejected_generator_filters[self._current_block_id] = node
 

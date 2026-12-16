@@ -6,10 +6,12 @@ import ast
 import unittest
 from unittest.mock import patch
 
-from pythoc import f64, i32, struct
+from pythoc import f64, i32, struct, void
 from pythoc.compiler import LLVMCompiler
 from pythoc.context import ActiveCompileFrame, FunctionBindingState
+from pythoc.logger import logger
 from pythoc.registry import FunctionInfo
+from pythoc.session import CompileSession
 
 
 class TestFunctionStateLayers(unittest.TestCase):
@@ -107,6 +109,15 @@ class TestCompilerDeclarationResolution(unittest.TestCase):
         # *args: Empty is now a single parameter of type Empty
         self.assertEqual(resolved.param_names, ["args"])
         self.assertIs(resolved.param_type_hints["args"], Empty)
+
+    def test_void_functions_reject_value_returns(self):
+        for annotation in ('', ' -> void', ' -> None'):
+            with self.subTest(annotation=annotation), CompileSession():
+                fn_ast = ast.parse(f'def invalid(){annotation}:\n    return 7\n').body[0]
+                with (patch.object(logger, 'raise_on_error', True),
+                      self.assertRaisesRegex(TypeError, 'Void function cannot return a value')):
+                    self.compiler.compile_function_from_ast(
+                        fn_ast, reset_module=True, user_globals={'void': void})
 
 
 if __name__ == "__main__":

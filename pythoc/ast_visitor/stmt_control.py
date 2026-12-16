@@ -4,6 +4,7 @@ Control flow statement visitor mixin (return, break, continue)
 
 import ast
 from .._pc_intrinsics import _get_bound_value
+from ..builtin_entities.types import void
 from ..valueref import ensure_ir, read_value_carrier, ValueRef
 from ..logger import logger
 from ..scope_manager import ScopeType
@@ -62,19 +63,18 @@ class ControlFlowMixin:
         if not cf.is_terminated():
             # Evaluate return value first (before executing defers)
             value = None
-            if node.value:
-                # Evaluate the return value first to get ValueRef with tracking info
-                value = self.visit_rvalue_expression(node.value)
-                
-                # Transfer linear ownership using ValueRef tracking info
-                # This consumes all active linear paths in the returned value
-                self._transfer_linear_ownership(value, reason="return", node=node)
-                
-                # convert to expected_pc_type is specified
-                if expected_pc_type is not None:
-                    if self.func_state.native_abi is not None:
-                        value = read_value_carrier(value, self.builder, expected_pc_type)
-                    value = self.implicit_coercer.coerce(value, expected_pc_type, node)
+            if node.value is not None:
+                result = self.visit_rvalue_expression(node.value)
+                if expected_pc_type is void:
+                    if not cf.check_void_return(result, node):
+                        return
+                else:
+                    self._transfer_linear_ownership(result, reason="return", node=node)
+                    if expected_pc_type is not None:
+                        if self.func_state.native_abi is not None:
+                            result = read_value_carrier(result, self.builder, expected_pc_type)
+                        result = self.implicit_coercer.coerce(result, expected_pc_type, node)
+                    value = result
             
             # Execute all deferred calls after return value is evaluated (Zig/Go semantics)
             if not self.scope_manager.emit_defers_to_depth(0, cf):
@@ -82,20 +82,11 @@ class ControlFlowMixin:
             
             # Now generate the actual return
             if value is not None:
-                # Check if return type is void
-                from ..builtin_entities.types import void
-                if expected_pc_type is not None and expected_pc_type == void:
-                    self.builder.ret_void()
-                else:
-                    # LLVMBuilder.ret() handles ABI coercion automatically
-                    value_ir = ensure_ir(value)
-                    self.builder.ret(value_ir)
+                self.builder.ret(ensure_ir(value))
+            elif expected_pc_type is not None and expected_pc_type is not void:
+                cf.require_unreachable("Non-void function requires a return value", node)
             else:
-                from ..builtin_entities.types import void
-                if expected_pc_type is not None and expected_pc_type is not void:
-                    cf.require_unreachable("Non-void function requires a return value", node)
-                else:
-                    self.builder.ret_void()
+                self.builder.ret_void()
 
             # mark_return() is now called by self.builder.ret()/ret_void() automatically
         # else: block already terminated, this is unreachable code, silently ignore

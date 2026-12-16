@@ -33,11 +33,12 @@ _PC_INTRINSICS = _IntrinsicNamespace()
 def _populate_intrinsics():
     """Populate the intrinsic namespace with all compiler intrinsics."""
     from ..builtin_entities import (
-        move, bool as pc_bool, label, goto_begin, goto_end, assume, void,
+        move, bool as pc_bool, label, goto_begin, goto_end, assume,
     )
     from ..builtin_entities.unreachable import _require_unreachable
-    from .exit_rules import _YieldTypeCoercion
+    from .exit_rules import _CheckVoidReturn, _YieldTypeCoercion
     _PC_INTRINSICS.coerce_yield = _YieldTypeCoercion()
+    _PC_INTRINSICS.check_void_return = _CheckVoidReturn()
     _PC_INTRINSICS.require_unreachable = _require_unreachable
     _PC_INTRINSICS.move = move
     _PC_INTRINSICS.bool = pc_bool
@@ -45,5 +46,4 @@ def _populate_intrinsics():
     _PC_INTRINSICS.goto_begin = goto_begin
     _PC_INTRINSICS.goto_end = goto_end
     _PC_INTRINSICS.assume = assume
-    _PC_INTRINSICS.void = void
     _IntrinsicNamespace._populated = True

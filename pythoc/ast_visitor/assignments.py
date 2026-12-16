@@ -13,7 +13,7 @@ from ..ir_helpers import initialize_storage, safe_store, safe_load, is_const, is
 from ..builtin_entities import (
     i8, i16, i32, i64,
     u8, u16, u32, u64,
-    f32, f64, ptr,
+    f32, f64, ptr, void,
     sizeof, nullptr,
     get_builtin_entity,
     is_builtin_type,
@@ -204,7 +204,11 @@ class AssignmentsMixin:
         
         # Handle multiple targets
         for target in node.targets:
-            self._assign_to_target(target, rvalue, node, node.value)
+            if (getattr(target, '_inline_slot', None) == 'return'
+                    and rvalue.type_hint is void):
+                self.declare_variable(target.id, void, node, value_ref=rvalue)
+            else:
+                self._assign_to_target(target, rvalue, node, node.value)
     
     def _handle_tuple_unpacking(self, target, items, rvalue: ValueRef, value_node):
         """Handle tuple unpacking assignment through the literal protocol."""
@@ -234,7 +238,8 @@ class AssignmentsMixin:
         
         # Check if variable already exists in CURRENT scope - AnnAssign is declaration, not reassignment
         # Allow shadowing variables from outer scopes (C-like behavior)
-        yield_target = getattr(node, '_inline_slot', None) == 'yield_target'
+        inline_slot = getattr(node, '_inline_slot', None)
+        yield_target = inline_slot == 'yield_target'
         if not yield_target and self.scope_manager.is_declared_in_current_scope(var_name):
             existing = self.scope_manager.lookup_variable(var_name)
             logger.error(
@@ -257,6 +262,11 @@ class AssignmentsMixin:
             annotation_str = ast_module.unparse(node.annotation) if hasattr(ast_module, 'unparse') else str(node.annotation)
             logger.error(
                 f"AnnAssign requires valid PC type annotation. annotation: {annotation_str}", node)
+
+        if inline_slot == 'return' and pc_type is void:
+            self.declare_variable(var_name, void, node,
+                                  value_ref=wrap_value(None, kind='python', type_hint=void))
+            return
 
         from ..ir_helpers import is_thread_local
         if is_static(pc_type) or is_thread_local(pc_type):

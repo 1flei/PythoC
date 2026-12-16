@@ -11,6 +11,7 @@ from ..logger import logger
 
 
 def _fresh_move_value(value):
+    from .types import void
     from ..literal_protocol import (
         get_mapping_entries,
         get_sequence_elements,
@@ -21,7 +22,7 @@ def _fresh_move_value(value):
     )
 
     if isinstance(value, ValueRef):
-        if value.is_python_value():
+        if value.is_python_value() and value.type_hint is not void:
             from .python_type import PythonType
 
             payload = _fresh_move_value(value.get_python_value())

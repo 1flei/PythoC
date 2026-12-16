@@ -213,19 +213,24 @@ def _transform_body(callee_body, exit_rule, rename_map):
     return transformer.transform(callee_body)
 
 
-def _result_storage_type(annotation):
-    """Represent a void inline result as a compile-time None value."""
-    from ..builtin_entities import pyconst, void
+def _resolve_inline_type(annotation):
+    from ..builtin_entities import void
     from ..type_resolver import TypeResolver
-    resolved = (void if annotation is None else
-                TypeResolver.resolve_type(annotation, freeze=True))
+
+    return void if annotation is None else TypeResolver.resolve_type(annotation, freeze=True)
+
+
+def _yield_storage_type(annotation):
+    from ..builtin_entities import pyconst, void
+
+    resolved = _resolve_inline_type(annotation)
     return pyconst[None] if resolved is void else resolved
 
 
 def _is_void_return(annotation):
     from ..builtin_entities import void
-    from ..type_resolver import TypeResolver
-    return annotation is None or TypeResolver.resolve_type(annotation, freeze=True) is void
+
+    return _resolve_inline_type(annotation) is void
 
 
 def _unpack_binding_type(annotation, path):
@@ -518,18 +523,19 @@ def expand_inline(request):
             )
 
     # Resolve annotations in the ordinary visitor after parameter bindings.
-    # A void return evaluates its expression without assigning a result slot.
+    # A void return checks its expression without assigning a result slot.
     return_annotation = getattr(callee_ast, 'returns', None)
     result_type = None
     if return_annotation is not None:
         from .exit_rules import VariableRenamer
         annotation = VariableRenamer(rename_map).visit(
             copy.deepcopy(return_annotation))
-        result_type = _type_expression(_result_storage_type, annotation)
         if isinstance(request.exit_rule, YieldExitRule):
+            result_type = _type_expression(_yield_storage_type, annotation)
             request.exit_rule.return_type_annotation = result_type
-        if isinstance(request.exit_rule, ReturnExitRule):
-            request.exit_rule.discard_result = _type_expression(
+        elif isinstance(request.exit_rule, ReturnExitRule):
+            result_type = _type_expression(_resolve_inline_type, annotation)
+            request.exit_rule.is_void = _type_expression(
                 _is_void_return, copy.deepcopy(annotation))
 
     # --- Transform body (rename + exit-rule) ---
@@ -546,18 +552,20 @@ def expand_inline(request):
         renamed_value = (VariableRenamer(rename_map).visit(
             copy.deepcopy(terminal_value))
             if terminal_value is not None else ast.Constant(None))
+        result_target = ast.Name(id=result_var, ctx=ast.Store())
+        result_target._inline_slot = 'return'
         body_stmts = _terminal_return(
             ast.Constant(prefix_label), body_stmts,
             meta_const(terminal_value is not None),
             symbol_expression('_inline_return_factory', _InlineReturnValue.create),
             ast.Name(id=names.fresh('_inline_return_value'), ctx=ast.Load()),
-            renamed_value, ast.Name(id=result_var, ctx=ast.Store()),
+            renamed_value, result_target,
         ).stmts
 
     decl_stmts = []
     if result_type is not None and result_var is not None:
-        # Every reachable value return writes this private slot. Fallthrough
-        # and bare returns are checked by the ordinary return-exit rule.
+        # Value returns write this private slot. A void slot binds a result
+        # without storage, and the exit rule checks fallthrough and bare returns.
         decl_stmts.append(_expansion_slot(result_var, result_type, 'return'))
     if isinstance(request.exit_rule, YieldExitRule) and result_type is not None:
         decl_stmts.extend(_build_loop_var_declarations(
