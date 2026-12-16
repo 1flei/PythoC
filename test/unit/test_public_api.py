@@ -64,7 +64,7 @@ class TestPublicAPI(unittest.TestCase):
         self.assertCountEqual(build.__all__, """
             compile_to_executable compile_to_static_library
             compile_to_dynamic_library compile_to_python_extension
-            export_c_headers linklibrary flush_all_pending_outputs
+            export_c_headers linklibrary flush_all_pending_outputs precompile_native_calls
         """.split())
         impls = {
             'linklibrary': link_utils,
@@ -73,10 +73,11 @@ class TestPublicAPI(unittest.TestCase):
         for name in build.__all__:
             self.assertIs(getattr(build, name),
                           getattr(impls.get(name, build_utils), name))
-            if name != 'flush_all_pending_outputs':
+            if name not in ('flush_all_pending_outputs', 'precompile_native_calls'):
                 self.assertIs(getattr(pythoc, name), getattr(build, name))
                 self.assertNotIn(name, pythoc.__all__)
         self.assertFalse(hasattr(pythoc, 'flush_all_pending_outputs'))
+        self.assertFalse(hasattr(pythoc, 'precompile_native_calls'))
         self.assertCountEqual(artifact.__all__, """
             ArtifactKind ArtifactPhase ArtifactPlan ArtifactRole ArtifactStep
             ExportSpec LinkPlan LinkScope LoadedArtifact NativeArtifact

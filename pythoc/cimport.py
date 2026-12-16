@@ -24,6 +24,7 @@ Usage:
     mod = cimport('helper.c', lib='helper', compile_sources=True)
 """
 
+from .config import config
 import os
 import shlex
 import sys
@@ -47,7 +48,6 @@ _VALID_CIMPORT_BACKENDS = {"auto", "clang"}
 
 def _normalize_cimport_backend(backend: Optional[str]) -> str:
     """Resolve backend request from API/env into auto|clang."""
-    from .config import config
     requested = backend or config.cimport_backend
     requested = (requested or "auto").strip().lower()
     if requested not in _VALID_CIMPORT_BACKENDS:
@@ -211,7 +211,7 @@ def _compute_cache_key(path: str, lib: str, sources: Optional[List[str]] = None,
 
 def _get_cache_dir(cache_key: str) -> str:
     """Get the cache directory for a given cache key."""
-    cache_dir = os.path.join('build', 'cimport', cache_key)
+    cache_dir = os.path.join(config.build_dir, 'cimport', cache_key)
     os.makedirs(cache_dir, exist_ok=True)
     return cache_dir
 
@@ -411,7 +411,7 @@ def cimport(path: str, *,
     
     # Create cache directory based on file path structure
     # This ensures same files always use same cache location
-    base_cache_dir = os.path.join('build', 'cimport')
+    base_cache_dir = os.path.join(config.build_dir, 'cimport')
     
     # Convert absolute path to a cache-safe relative path
     path_abs = os.path.abspath(path)
@@ -534,7 +534,6 @@ def cimport(path: str, *,
                         and obj_mtime >= os.path.getmtime(path)):
                     needs_compile = False
             if needs_compile:
-                from .config import config
                 effective_sysroot = sysroot or config.cimport_sysroot
                 stub_cflags = list(cflags or [])
                 if effective_sysroot:

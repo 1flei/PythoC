@@ -17,6 +17,7 @@ class TestConfigSchema(unittest.TestCase):
             'debug_ast', 'debug_ast_format', 'debug_ast_diff',
             'save_ir', 'save_unopt_ir', 'opt_level', 'debug_info',
             'target_cpu', 'target_features',
+            'build_dir', 'native_manifest',
             'build_workers', 'object_build_workers',
             'fail_on_build_time_queue',
             '_opt_size', '_fast_math', '_discard_unused_definitions',

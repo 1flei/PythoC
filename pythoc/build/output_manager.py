@@ -1,3 +1,4 @@
+from ..config import config
 import os
 import sys
 import atexit
@@ -115,6 +116,7 @@ class OutputManager:
         # during object build.  This identifies dependencies/specializations that
         # should eventually move into a build planning phase.
         self._active_build_groups = set()
+        self.registration_labels = {}
 
         # Effect specialization graph — replaces BFS-based planning deps.
         from ..effect_graph import EffectGraph
@@ -395,7 +397,6 @@ class OutputManager:
             func_info: FunctionInfo for forward declaration
         """
         with self._state_lock:
-            from ..config import config
             if config.fail_on_build_time_queue and self._active_build_groups:
                 func_name = getattr(func_info, 'mangled_name', None) or getattr(func_info, 'name', '<unknown>')
                 raise RuntimeError(
@@ -426,8 +427,14 @@ class OutputManager:
         makes the next process's pre-codegen hash disagree with the on-disk
         object, so the parent is recompiled and re-creates the nested fn.
         """
+        from ..effect import _importing_for
         with self._state_lock:
             for group_key in self._active_build_groups:
+                # A caller with an explicit suffix versions any modules it
+                # imports during lowering. A factory called after the import
+                # still contributes its captured constants to the caller.
+                if group_key == _importing_for.get():
+                    continue
                 group = self._all_groups.get(group_key)
                 if group is None:
                     continue
@@ -498,13 +505,6 @@ class OutputManager:
                 )
                 return False
 
-        identities = group.get('_registration_identities')
-        if identities:
-            from .deps import get_dependency_tracker
-            cached = get_dependency_tracker().load_deps(group['obj_file'])
-            if cached is None or cached.registration_identities != sorted(identities.values()):
-                return False
-
         # #1/#9: Check AST content hash — detect stale cache when source_file
         # stays the same but the generated AST body changed.  This must run
         # even when pending_symbols is empty: the phase-split compile task
@@ -540,7 +540,6 @@ class OutputManager:
         obj_file = group.get('obj_file')
         if obj_file:
             from .deps import get_dependency_tracker
-            from ..config import config
             from ..compiler import object_codegen_settings, target_machine_identity
             dep_tracker = get_dependency_tracker()
             cached_deps = dep_tracker.load_deps(obj_file)
@@ -599,45 +598,40 @@ class OutputManager:
         if not deps:
             return True
 
-        cwd = os.getcwd()
+        from .cache import BuildCache
 
-        for group_dep in deps.group_dependencies:
-            # source_embed deps are validated by mtime, not output existence
-            # (an inlined-only module may emit no object of its own).
-            if getattr(group_dep, 'dependency_type', None) == "source_embed":
-                continue
-            target_group = getattr(group_dep, 'target_group', None)
-            if target_group is None or not target_group.file:
-                continue
-
-            source_file = target_group.file
-            if source_file.startswith(cwd + os.sep) or source_file.startswith(cwd + '/'):
-                rel_path = os.path.relpath(source_file, cwd)
-            else:
-                base_name = os.path.splitext(os.path.basename(source_file))[0]
-                rel_path = f"external/{base_name}.py"
-
-            build_dir = os.path.join('build', os.path.dirname(rel_path))
-            base_name = os.path.splitext(os.path.basename(source_file))[0]
-            file_suffix = target_group.get_file_suffix()
-            file_base = f"{base_name}.{file_suffix}" if file_suffix else base_name
-
-            dep_obj_file = os.path.join(build_dir, f"{file_base}.o")
-            # Only the dependency's .o matters here: it is the compile
-            # artifact this group links against, and each group validates
-            # its own .o independently.  The .so is a runtime artifact that
-            # is only produced on first native execution; requiring it
-            # would make compile-only flows (no function ever called)
-            # recompile every dependent group on every run.
-            if not os.path.exists(dep_obj_file):
-                from ..logger import logger
-                logger.debug(
-                    f"Cache miss for {group.get('source_file')}: dependent group output missing {dep_obj_file}"
-                )
-                return False
-
+        # A module imported by a compile-time function may have no live
+        # group on a hit. Validate its on-disk closure before skipping the
+        # import. Registered groups perform their own admission checks.
+        pending = [(obj_file, deps)]
+        visited = set()
+        while pending:
+            owner, current = pending.pop()
+            for edge in current.group_dependencies:
+                target = edge.target_group
+                if not target or not target.file:
+                    continue
+                if edge.dependency_type == 'source_embed':
+                    if owner != obj_file and not BuildCache.check_obj_uptodate(owner, target.file):
+                        return False
+                    continue
+                key = target.to_tuple()
+                if key in visited:
+                    continue
+                visited.add(key)
+                path = dep_tracker.derive_obj_file_from_group_key(target)
+                if key in self._all_groups:
+                    if not os.path.exists(path):
+                        return False
+                    continue
+                if not BuildCache.check_obj_uptodate(path, target.file):
+                    return False
+                child = dep_tracker.load_deps(path)
+                if child is None or child.group_key != target:
+                    return False
+                pending.append((path, child))
         return True
-    
+
     def _forward_declare_function(self, compiler, func_info):
         """
         Add forward declaration for a function in the module.
@@ -738,7 +732,6 @@ class OutputManager:
 
         self._lower_native_directives(scratch, group)
         self._lower_global_aliases(scratch, group)
-        from ..config import config
         scratch.optimize_module(int(group.get('_cached_opt_level', config.opt_level)))
         return scratch.get_ir()
 
@@ -872,8 +865,13 @@ class OutputManager:
     def _compile_pending_for_group(self, group_key, group) -> _CompileResult:
         if not group:
             return _CompileResult()
+        from ..effect import _lowering_specialization
         with group['compiler'].native_scope():
-            return self._lower_group(group_key, group)
+            token = _lowering_specialization.set(group_key if group_key[2] else None)
+            try:
+                return self._lower_group(group_key, group)
+            finally:
+                _lowering_specialization.reset(token)
 
     def _lower_group(self, group_key, group) -> _CompileResult:
         """
@@ -1065,7 +1063,6 @@ class OutputManager:
 
     def _commit_cached_group(self, group_key, group):
         """Commit OutputManager state after a cache hit."""
-        from ..config import config
 
         obj_file = group['obj_file']
         ir_file = group.get('ir_file')
@@ -1105,7 +1102,6 @@ class OutputManager:
         existing_symbols = set(group.get('compiled_symbols', set()))
         compiled_symbols = existing_symbols | compile_result.compiled_symbols
 
-        from ..config import config
 
         # Write .o atomically so concurrent readers never see a half-written file.
         tmp_obj = obj_file + '.tmp.' + str(os.getpid())
@@ -1584,7 +1580,6 @@ class OutputManager:
         self._pre_materialize_effect_groups()
         self._pre_materialize_referenced_default_templates()
         from .scheduler import BuildScheduler, BuildSchedulerError
-        from ..config import config
         object_workers = config.object_build_workers
         # Phase-split build (Scheme A): codegen is serialized via implicit
         # DAG chaining (one at a time); compile tasks run in parallel on
@@ -1685,10 +1680,6 @@ class OutputManager:
             if compiled_symbols is not None:
                 group_deps.compiled_symbols = sorted(compiled_symbols)
 
-            if group:
-                group_deps.registration_identities = sorted(
-                    group.get('_registration_identities', {}).values())
-
             # Persist AST content hash for meta-generated code invalidation.
             if group and group.get('_ast_content_hashes'):
                 import hashlib
@@ -1698,7 +1689,6 @@ class OutputManager:
                 ).hexdigest()[:16]
 
             # Persist object-emission settings that affect cache safety.
-            from ..config import config
             from ..optimization import optimization_identity
             group_deps.optimization_identity = optimization_identity(
                 int(config.opt_level))
@@ -1745,6 +1735,7 @@ class OutputManager:
         self._flushed_groups.clear()
         self._group_object_task_seq = 0
         self._active_build_groups.clear()
+        self.registration_labels.clear()
         from ..effect_graph import EffectGraph
         self._effect_graph = EffectGraph()
     

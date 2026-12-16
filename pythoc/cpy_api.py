@@ -219,3 +219,14 @@ def PyModule_AddObject(mod: ptr[void], name: ptr[i8], value: ptr[void]) -> i32:
 @extern(lib='')
 def PyModule_Create2(module: ptr[void], apiver: i32) -> ptr[void]:
     pass
+
+
+@extern(lib='')
+def PyObject_SetAttrString(obj: ptr[void], name: ptr[i8], value: ptr[void]) -> i32:
+    pass
+
+
+@extern(lib='')
+def PyObject_Vectorcall(callable_obj: ptr[void], args: ptr[ptr[void]],
+                        nargsf: u64, kwnames: ptr[void]) -> ptr[void]:
+    pass

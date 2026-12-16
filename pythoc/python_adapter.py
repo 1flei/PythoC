@@ -19,7 +19,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
-from .python_call import python_export_id
+from .python_call import LITERAL_ABI, python_export_id
 
 _INT_WIDTHS = {
     'i8': ('signed', 8),
@@ -162,7 +162,48 @@ def compile_python_extension(
     output_path: str,
     module_name: str,
 ) -> str:
-    """Link selected kernels and Python adapters into one extension."""
+    """Export named functions without requiring a PythoC runtime."""
+    specs, skipped = _export_specs(symbols)
+    if skipped:
+        raise TypeError('unsupported Python extension exports: ' + ', '.join(skipped))
+    seen = set()
+    scalars = {'int', 'ptr', 'bool', 'f32', 'f64'}
+    for spec in specs:
+        name = spec['python_name']
+        if name in seen:
+            raise ValueError('duplicate Python extension export: ' + name)
+        seen.add(name)
+        if (any(kind[0] not in scalars for kind in spec['param_abi'])
+                or spec['return_abi'][0] not in scalars | {'void'}):
+            raise TypeError('Python extension export requires a scalar signature: ' + name)
+        spec['standalone'] = True
+    return _link_python_module(symbols, specs, output_path, module_name)
+
+
+def compile_native_adapters(
+    symbols: Sequence[Any],
+    output_path: str,
+    module_name: str,
+) -> str:
+    """Build a private adapter module for typed Python calls."""
+    specs, skipped = _export_specs(symbols)
+    manifest = {
+        'schema': 1,
+        'literal_abi': LITERAL_ABI,
+        'module': module_name,
+        'extension': os.path.basename(_extension_output_path(output_path)),
+        'exports': {
+            spec['export_id']: {
+                'adapter': spec['adapter'], 'symbol': spec['symbol'],
+            }
+            for spec in specs
+        },
+        'skipped': skipped,
+    }
+    return _link_python_module(symbols, specs, output_path, module_name, manifest)
+
+
+def _export_specs(symbols):
     specs = []
     skipped = []
     for symbol in symbols:
@@ -171,6 +212,10 @@ def compile_python_extension(
             skipped.append(getattr(symbol, '__name__', repr(symbol)))
             continue
         specs.append(spec)
+    return specs, skipped
+
+
+def _link_python_module(symbols, specs, output_path, module_name, manifest=None):
     if not specs:
         raise RuntimeError(
             'no C-ABI @compile symbols can be exported to Python'
@@ -206,20 +251,8 @@ def compile_python_extension(
     extra = list(_python_libraries())
     if version_script is not None:
         extra.append('-Wl,--version-script={}'.format(version_script))
-    manifest_path = os.path.join(
-        os.path.dirname(os.path.abspath(output_path)),
-        '_pythoc_manifest.json',
-    )
-    manifest = {
-        'schema': 1,
-        'module': module_name,
-        'extension': os.path.abspath(output_path),
-        'exports': {
-            spec['export_id']: {'adapter': spec['adapter'], 'symbol': spec['symbol']}
-            for spec in specs
-        },
-        'skipped': skipped,
-    }
+    if sys.platform == 'darwin' and manifest is None:
+        extra.append('-Wl,-exported_symbol,_' + init_symbol)
     steps = [
         ArtifactStep(
             id='compile-python-entry:{}'.format(
@@ -249,15 +282,18 @@ def compile_python_extension(
             kind='write_version_script',
             phase=ArtifactPhase.PRE_LINK,
             outputs=(version_script,),
-            run=lambda: _write_version_script(output_path, init_symbol),
+            run=lambda: _write_version_script(output_path, init_symbol, manifest is not None),
         ))
-    steps.append(ArtifactStep(
-        id='publish-manifest:{}'.format(os.path.abspath(manifest_path)),
-        kind='publish_artifact_manifest',
-        phase=ArtifactPhase.POST_LINK,
-        outputs=(manifest_path,),
-        run=lambda: _write_manifest(manifest_path, manifest),
-    ))
+    if manifest is not None:
+        manifest_path = os.path.join(os.path.dirname(os.path.abspath(output_path)),
+                                     '_pythoc_manifest.json')
+        steps.append(ArtifactStep(
+            id='publish-manifest:{}'.format(os.path.abspath(manifest_path)),
+            kind='publish_artifact_manifest',
+            phase=ArtifactPhase.POST_LINK,
+            outputs=(manifest_path,),
+            run=lambda: _write_manifest(manifest_path, manifest),
+        ))
     exports = tuple(
         ExportSpec(
             export_id=spec['export_id'],
@@ -275,14 +311,14 @@ def compile_python_extension(
         prefix_objects=(adapter_object, _entry_object_path()),
         extra_link_flags=tuple(extra),
         steps=tuple(steps),
-        metadata={
-            'module': module_name,
-            'manifest': manifest,
+        metadata={'module': module_name} if manifest is None else {
+            'module': module_name, 'manifest': manifest,
         },
     )
     artifact = build_artifact(plan)
     print('Successfully compiled Python extension: {}'.format(output_path))
-    print('Wrote native manifest: {}'.format(manifest_path))
+    if manifest is not None:
+        print('Wrote native manifest: {}'.format(manifest_path))
     return artifact.path
 
 
@@ -425,6 +461,9 @@ def _boundary_type_identity(pc_type, seen=None):
 
 
 def _literal_default(value):
+    from .builtin_entities import nullptr
+    if value is nullptr:
+        return ('nullptr', 0)
     if value is None:
         return ('none',)
     if isinstance(value, bool):
@@ -438,7 +477,15 @@ def _literal_default(value):
 
 def _defaults_fit(kinds, defaults) -> bool:
     for kind, default in zip(kinds, defaults):
-        if default is None or kind == ('skip',) or default[0] == 'none':
+        if default is None or kind == ('skip',):
+            continue
+        if default[0] == 'nullptr':
+            if kind[0] != 'ptr':
+                return False
+            continue
+        if default[0] == 'none':
+            if kind[0] != 'agg':
+                return False
             continue
         tag = default[0]
         if kind[0] in ('f32', 'f64'):
@@ -827,6 +874,7 @@ def _write_and_compile(specs, group_key, init_symbol, module_name) -> str:
 def _adapter_identity_payload(specs, init_symbol, module_name) -> str:
     payload = {
         'runtime': {
+            'literal_abi': LITERAL_ABI,
             'cache_tag': getattr(sys.implementation, 'cache_tag', None),
             'soabi': sysconfig.get_config_var('SOABI'),
         },
@@ -834,6 +882,7 @@ def _adapter_identity_payload(specs, init_symbol, module_name) -> str:
         'module_name': module_name,
         'entries': [
             {
+                'standalone': spec.get('standalone', False),
                 'export_id': spec['export_id'],
                 'symbol': spec['symbol'],
                 'adapter': spec['adapter'],
@@ -910,6 +959,11 @@ def _entry_object_path():
                 registered_key,
                 ArtifactRole.PYTHON_RUNTIME,
             )
+    # The shared entry runtime is imported once. Another group may be
+    # resolving under a different build_dir from the one that built it.
+    registered = manager.get_group(group_key)
+    if registered and registered.get('obj_file'):
+        return registered['obj_file']
     return _adapter_group_object(group_key)
 
 
@@ -919,7 +973,7 @@ def _python_entry_group_key():
     module_spec = importlib.util.find_spec('pythoc.python_entry')
     if module_spec is None or module_spec.origin is None:
         raise RuntimeError('cannot locate PythoC Python entry runtime')
-    source_file = os.path.abspath(module_spec.origin)
+    source_file = os.path.realpath(module_spec.origin)
     return (source_file, None, None, None)
 
 
@@ -959,7 +1013,7 @@ def _init_symbol(module_name: str) -> str:
     return 'PyInit_' + leaf
 
 
-def _write_version_script(output_path: str, init_symbol: str) -> Optional[str]:
+def _write_version_script(output_path: str, init_symbol: str, export_storage: bool) -> Optional[str]:
     if sys.platform != 'linux':
         return None
     path = output_path + '.map'
@@ -969,8 +1023,7 @@ def _write_version_script(output_path: str, init_symbol: str) -> Optional[str]:
             '{',
             '  global:',
             '    {};'.format(init_symbol),
-            '    pythoc_pyadapter_*;',
-            '    pythoc_storage_address_*;',
+            *(['    pythoc_storage_address_*;'] if export_storage else []),
             '  local:',
             '    *;',
             '};',
@@ -1008,11 +1061,12 @@ def _python_libraries() -> List[str]:
 
 
 def _load_library(path: str):
+    # Installation manipulates Python references and must keep the GIL.
     import ctypes
     mode = getattr(os, 'RTLD_NOW', 0) | getattr(os, 'RTLD_LOCAL', 0)
     if mode:
-        return ctypes.CDLL(path, mode=mode)
-    return ctypes.CDLL(path)
+        return ctypes.PyDLL(path, mode=mode)
+    return ctypes.PyDLL(path)
 
 
 def _address_of(func) -> int:

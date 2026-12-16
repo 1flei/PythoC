@@ -21,6 +21,7 @@ from __future__ import annotations
 import operator
 import sys
 from typing import Any, Optional, TYPE_CHECKING
+from . import _scalar_payload as _scalar
 from ..logger import logger
 from ..source import SourceLocation
 
@@ -133,7 +134,48 @@ def _lower_field_to_ir_constant(value, field_pc_type):
     return raw
 
 
-class pc_literal:
+class _LiteralState:
+    """Python-owned values, compound fields and deferred loads."""
+
+    __slots__ = ('_raw_value', '_pc_type', '_fields', '_field_names',
+                 '_ctypes_owner', '_symbol_origin', '_value_loader')
+
+    def __init__(self, value=None, pc_type=None):
+        self._raw_value = value
+        self._pc_type = pc_type
+        self._fields = self._field_names = self._ctypes_owner = None
+        self._symbol_origin = self._value_loader = None
+
+
+class _LiteralField:
+    """Expose the same fields for inline and ordinary literals."""
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, obj, owner=None):
+        if obj is None:
+            return self
+        tag = obj._scalar_tag
+        if not tag:
+            return getattr(obj._state, self.name)
+        if self.name == '_pc_type':
+            return _scalar.pc_types()[tag]
+        if self.name == '_raw_value':
+            return obj._inline_value(tag)
+        return None
+
+    def __set__(self, obj, value):
+        tag = obj._scalar_tag
+        if tag:
+            # A literal can acquire additional state, e.g. a static origin.
+            # Preserve its current value and stop native reads of stale bits.
+            obj._state = _LiteralState(obj._inline_value(tag), _scalar.pc_types()[tag])
+            obj._scalar_tag = 0
+        setattr(obj._state, self.name, value)
+
+
+class pc_literal(_scalar.ScalarPayload):
     """Tagged Python value carrying a PythoC type.
 
     Scalars store numeric values; wide floats retain exact target bits.
@@ -142,29 +184,56 @@ class pc_literal:
     Values read from a static member can also carry its linker identity.
     """
 
-    __slots__ = ('_raw_value', '_pc_type', '_fields', '_field_names',
-                 '_ctypes_owner', '_symbol_origin', '_value_loader')
+    __slots__ = ('_state',)
+    if not _scalar.HAS_INLINE:
+        _scalar_tag = 0
+
+    _raw_value = _LiteralField()
+    _pc_type = _LiteralField()
+    _fields = _LiteralField()
+    _field_names = _LiteralField()
+    _ctypes_owner = _LiteralField()
+    _symbol_origin = _LiteralField()
+    _value_loader = _LiteralField()
+
+    def __new__(cls, *args, **kwargs):
+        obj = super().__new__(cls)
+        object.__setattr__(obj, '_state', _LiteralState())
+        return obj
+
+    def _inline_value(self, tag):
+        if tag == _scalar.BOOL:
+            return builtins_bool(self._signed)
+        if tag == _scalar.U64:
+            return self._unsigned
+        if tag in (_scalar.F32, _scalar.F64):
+            return self._double
+        return self._signed
+
+    def __getstate__(self):
+        # Keep the previous slots pickle format, including for copy.copy:
+        # copying the state object by reference would alias later writes.
+        return None, {name: getattr(self, name) for name in _LiteralState.__slots__}
+
+    def __setstate__(self, state):
+        _, fields = state
+        for name, value in fields.items():
+            setattr(self._state, name, value)
 
     def __init__(self, value: Any, pc_type: Any):
         if _is_float(pc_type):
             from ..llvm_extensions import format_for_type
             fmt = format_for_type(pc_type.get_llvm_type())
             value = fmt.normalize(value) if fmt is not None else float(value)
-        self._symbol_origin = None
-        self._value_loader = None
-        self._raw_value = value
-        self._pc_type = pc_type
-        self._fields: Optional[dict] = None
-        self._field_names: Optional[list] = None
-        # Optional ctypes object kept alive to preserve native memory
-        # semantics (pointers, by-value structs).  When non-None this
-        # instance behaves as a thin tag layer over a live ctypes value;
-        # _to_ctypes() will hand back the same object zero-copy.
-        self._ctypes_owner = None
+        self._state._raw_value = value
+        self._state._pc_type = pc_type
 
     @property
     def _value(self):
-        return self._as_value()._raw_value
+        tag = self._scalar_tag
+        if tag:
+            return self._inline_value(tag)
+        return self._as_value()._state._raw_value
 
     def _as_value(self):
         loader = self._value_loader
@@ -508,7 +577,6 @@ class pc_literal:
                         and ct.sizeof(src) == ct.sizeof(param_type)):
                     return ct.cast(ct.pointer(owner),
                                    ct.POINTER(param_type))[0]
-            from ..logger import logger
             logger.error(
                 f"Cannot pass ctypes-backed pc_literal "
                 f"({type(owner).__name__}) as {param_type!r}",
@@ -552,6 +620,11 @@ class pc_literal:
     # ------------------------------------------------------------------
 
     def __int__(self):
+        tag = self._scalar_tag
+        if 0 < tag < _scalar.U64 or tag == _scalar.BOOL:
+            return self._signed
+        if tag == _scalar.U64:
+            return self._unsigned
         return int(self._value)
 
     def __float__(self):
@@ -606,7 +679,6 @@ class pc_literal:
         """
         from llvmlite import ir
         from ..valueref import wrap_value
-        from ..logger import logger
 
         owner = object.__getattribute__(self, '_ctypes_owner')
         field_names = object.__getattribute__(self, '_field_names') or []

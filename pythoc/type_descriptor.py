@@ -83,9 +83,12 @@ def _atom(value, active):
     return _opaque(value)
 
 
+_wire_text = json.JSONEncoder(ensure_ascii=False, separators=(',', ':'),
+                              allow_nan=False).encode
+
+
 def _wire(value):
-    return json.dumps(value, ensure_ascii=False, separators=(',', ':'),
-                      allow_nan=False).encode('utf-8')
+    return _wire_text(value).encode('utf-8')
 
 
 def predicate_shape(predicate):
@@ -177,94 +180,138 @@ def _bisimulation_classes(heads, edges):
     return classes
 
 
-def _type_projection(pc_type, resolver=None, *, _validate=True, on_unresolved=None):
-    """Read each reachable type into an ordered finite graph.
+class _TypeProjection:
+    """Cache reachable nodes for one operation on the current Python types.
 
-    This treats a forward-declared pointer and a completed pointer as the
-    same type once the name resolves, even if they unfold a recursive record
-    through different numbers of intermediate Python specialization objects.
+    Node indices are private to this projection. A new operation must observe
+    mutations and newly resolved references, even in the same CompileSession.
     """
-    from .type_graph import (
-        IncompleteRecordError, _owner, _resolve, _shape, named_record, record_name,
-        validate_type_graph,
-    )
-    from .type_resolver import TypeReference, TypeResolver, UnresolvedTypeName
 
-    heads = []
-    edges = []
-    indices = {}
-    direct_indices = {}
-    objects = []
+    def __init__(self, resolver=None, *, validate=True, on_unresolved=None):
+        self._resolver = resolver
+        self._validate = validate
+        self._on_unresolved = on_unresolved
+        self._indices = {}
+        self._direct_indices = {}
+        self.objects = []
+        self.heads = []
+        self.edges = []
 
-    validated = False
-
-    def normalize(current, is_reference):
-        nonlocal validated
-        override = resolver(current) if is_reference and resolver is not None else None
-        if override is not None:
-            current = _resolve(override)
-        else:
-            resolved = _resolve(current)
-            if is_reference and resolved is None:
-                if on_unresolved is not None:
-                    expression = (current.expression
-                                  if isinstance(current, TypeReference) else current)
-                    namespace = current.namespace if isinstance(current, TypeReference) else None
-                    on_unresolved(current, TypeResolver._missing_expression_names(
-                        expression, namespace))
-                from .type_id import note_unresolved_name_token
-                note_unresolved_name_token()
-                from .session import CompileSession
-                return ('forward', _opaque(CompileSession.current()),
-                        TypeResolver.reference_key(current))
-            current = resolved
-        if current is None:
-            return ('void',)
-        record = named_record(current)
-        if record is not None and any(field is None for field in record._field_types or ()):
-            return ('incomplete-record', _opaque(_owner(record)), record_name(record))
-        try:
-            if _validate and not validated and record is not None:
-                validate_type_graph(record)
-                validated = True
-            return current
-        except (IncompleteRecordError, UnresolvedTypeName):
-            from .type_id import note_unresolved_name_token
-            note_unresolved_name_token()
-            return ('incomplete-record', _opaque(_owner(record)), record_name(record))
-
-    def add(original):
-        identity = id(original)
-        known = direct_indices.get(identity)
+    def intern(self, pc_type):
+        """Read one type and its uncached children in the caller's diagnostic scope."""
+        direct_indices = self._direct_indices
+        known = direct_indices.get(id(pc_type))
         if known is not None:
             return known[1]
-        is_reference = TypeResolver.is_reference(original)
-        current = normalize(original, is_reference)
-        key = current if isinstance(current, tuple) else id(current)
-        index = indices.get(key)
-        if index is None:
-            index = len(heads)
-            indices[key] = index
-            objects.append(current)
-            heads.append(None)
-            edges.append(None)
-        if not is_reference and not isinstance(current, tuple):
-            direct_indices[identity] = (original, index)
-        return index
 
-    # A type key can be requested before a declaration is complete (for a
-    # specialization name). Value-use validation remains TypeGraph's job.
-    root = add(pc_type)
-    for index, current in enumerate(objects):
-        head, children = (current, ()) if isinstance(current, tuple) else _shape(current)
-        heads[index] = _wire(head).decode('utf-8')
-        edges[index] = tuple(add(child) for child, _ in children)
-    return root, objects, heads, edges
+        from .type_graph import (
+            IncompleteRecordError, _owner, _resolve, _shape, named_record, record_name,
+            validate_type_graph,
+        )
+        from .type_resolver import TypeReference, TypeResolver, UnresolvedTypeName
+
+        heads, edges, objects = self.heads, self.edges, self.objects
+        indices = self._indices
+        resolver = self._resolver
+        on_unresolved = self._on_unresolved
+
+        validated = False
+
+        def normalize(current, is_reference):
+            nonlocal validated
+            override = resolver(current) if is_reference and resolver is not None else None
+            if override is not None:
+                current = _resolve(override)
+            else:
+                resolved = _resolve(current)
+                if is_reference and resolved is None:
+                    if on_unresolved is not None:
+                        expression = (current.expression
+                                      if isinstance(current, TypeReference) else current)
+                        namespace = current.namespace if isinstance(current, TypeReference) else None
+                        on_unresolved(current, TypeResolver._missing_expression_names(
+                            expression, namespace))
+                    from .type_id import note_unresolved_name_token
+                    note_unresolved_name_token()
+                    from .session import CompileSession
+                    return ('forward', _opaque(CompileSession.current()),
+                            TypeResolver.reference_key(current))
+                current = resolved
+            if current is None:
+                return ('void',)
+            record = named_record(current)
+            if record is not None and any(field is None for field in record._field_types or ()):
+                return ('incomplete-record', _opaque(_owner(record)), record_name(record))
+            try:
+                if self._validate and not validated and record is not None:
+                    validate_type_graph(record)
+                    validated = True
+                return current
+            except (IncompleteRecordError, UnresolvedTypeName):
+                from .type_id import note_unresolved_name_token
+                note_unresolved_name_token()
+                return ('incomplete-record', _opaque(_owner(record)), record_name(record))
+
+        def add(original):
+            identity = id(original)
+            known = direct_indices.get(identity)
+            if known is not None:
+                return known[1]
+            is_reference = TypeResolver.is_reference(original)
+            current = normalize(original, is_reference)
+            key = current if isinstance(current, tuple) else id(current)
+            index = indices.get(key)
+            if index is None:
+                index = len(heads)
+                indices[key] = index
+                objects.append(current)
+                heads.append(None)
+                edges.append(None)
+            if not is_reference and not isinstance(current, tuple):
+                direct_indices[identity] = (original, index)
+            return index
+
+        index = len(objects)
+        root = add(pc_type)
+        while index < len(objects):
+            current = objects[index]
+            head, children = (current, ()) if isinstance(current, tuple) else _shape(current)
+            heads[index] = _wire_text(head)
+            edges[index] = tuple(add(child) for child, _ in children)
+            index += 1
+        return root
+
+
+class RegistrationTypeCache(_TypeProjection):
+    """Share type nodes within one registration while retaining ordered aliases."""
+
+    def __init__(self):
+        super().__init__()
+        self._references = []
+
+    def reference(self, pc_type):
+        slot = len(self._references)
+        self._references.append(self.intern(pc_type))
+        return ('root', slot)
+
+    def key(self, signature):
+        root = self.intern(signature)
+        if not self._references:
+            return _graph_key(root, self.heads, self.edges)
+        # Preserve the wire order independently of which type populated the cache first.
+        return _graph_key(len(self.heads),
+                          self.heads + [_wire_text(('registration',))],
+                          self.edges + [(root, *self._references)])
 
 
 def type_key(pc_type, resolver=None, *, _validate=True):
     """Project a type to a lossless, rooted finite bisimulation quotient."""
-    root, _, heads, edges = _type_projection(pc_type, resolver, _validate=_validate)
+    graph = _TypeProjection(resolver, validate=_validate)
+    root = graph.intern(pc_type)
+    return _graph_key(root, graph.heads, graph.edges)
+
+
+def _graph_key(root, heads, edges):
     # Class refinement computes the greatest structural equivalence of this
     # finite graph. Sharing and cycle-unrolling do not affect the result.
     classes = _bisimulation_classes(heads, edges)
@@ -300,8 +347,9 @@ class StructuralTypeIndex:
         self.next_identity = 0
 
     def intern(self, pc_type, *, on_unresolved=None):
-        _, objects, heads, edges = _type_projection(
-            pc_type, _validate=False, on_unresolved=on_unresolved)
+        graph = _TypeProjection(validate=False, on_unresolved=on_unresolved)
+        graph.intern(pc_type)
+        objects, heads, edges = graph.objects, graph.heads, graph.edges
         classes = _bisimulation_classes(heads, edges)
         representatives = {}
         for node, number in enumerate(classes):
@@ -1434,7 +1482,7 @@ def specialization_key(value, _active=None):
             return ('compiled-callable', binding.source_file, binding.original_name,
                     specialization_key(binding.compile_suffix),
                     specialization_key(binding.effect_suffix),
-                    binding.registration_identity)
+                    _wire(binding.registration_identity).decode('utf-8'))
     kind = type(value)
     if kind not in (tuple, list, dict):
         return atom(value)

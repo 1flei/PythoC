@@ -34,7 +34,7 @@ from .mangling import mangle_function_name as _mangle_function_name
 
 # Import new utility modules
 from ..utils.frame_utils import find_caller_frame
-from ..utils.path_utils import sanitize_filename, get_build_paths
+from ..utils.path_utils import build_directory, sanitize_filename, get_build_paths
 from ..utils.naming import normalize_suffix
 from ..utils.inspect_utils import (
     get_function_file_and_source, get_function_start_line,
@@ -416,7 +416,8 @@ def compile(func_or_class=None, suffix=None, attrs=None,
         func_or_class: Function or class to compile
         suffix: Explicit compile_suffix for function naming (from @compile(suffix=T))
                 Each function chooses its own suffix. Include any external Python
-                configuration that selects different generated behavior. Reusing
+                configuration that selects different generated behavior, including
+                the choice of modules imported during lowering. Reusing
                 the same specialization for different such behavior is undefined.
                 An effect namespace contributes the import suffix that bound it,
                 or None for its default.
@@ -579,6 +580,9 @@ def _compile_impl(func_or_class, option_node,
     wrapper.__wrapped__ = func
 
     source_file, source_code = get_function_file_and_source(func)
+    # meta.compile_ast groups definitions by their physical source path.
+    # A module imported through a symlink must share that group.
+    source_file = os.path.realpath(source_file)
     
     # Get function start line for accurate error messages
     start_line = get_function_start_line(func)
@@ -752,13 +756,7 @@ def _compile_impl(func_or_class, option_node,
     
     # Build output file paths
     if compile_suffix or effect_suffix:
-        cwd = os.getcwd()
-        if source_file.startswith(cwd + os.sep) or source_file.startswith(cwd + '/'):
-            rel_path = os.path.relpath(source_file, cwd)
-        else:
-            base_name = os.path.splitext(os.path.basename(source_file))[0]
-            rel_path = f"external/{base_name}"
-        build_dir = os.path.join('build', os.path.dirname(rel_path))
+        build_dir = build_directory(source_file)
         base_name = os.path.splitext(os.path.basename(source_file))[0]
         
         # Build filename: base.scope.compile_suffix.effect_suffix.{ll,o,so}
@@ -811,7 +809,7 @@ def _compile_impl(func_or_class, option_node,
     content = fingerprint_function_content(
         func_ast, user_globals, include_ast=hasattr(func, '__pc_source__'))
     registration_identity = function_registration_identity(
-        func_info, func_ast, user_globals, content)
+        func_info, func_ast, user_globals, content, output_manager.registration_labels)
 
     # --- Registration-phase cache: if the same group was already compiled
     # and its object file is still up-to-date, reuse the existing wrapper
@@ -833,7 +831,6 @@ def _compile_impl(func_or_class, option_node,
         source_file
     )
     compiler = group['compiler']
-    group.setdefault('_registration_identities', {})[actual_func_name] = registration_identity
     # File-backed functions (source parsed from source_file) need no AST
     # component in the fingerprint: the file's mtime already keys its
     # content.  The fingerprint then only covers captured environment
@@ -1069,9 +1066,7 @@ def _try_reuse_cached_wrapper(
         output_manager.add_wrapper_to_group(group_key, wrapper)
         return wrapper
 
-    # Tier 2 – in-process cache: the same group was already registered
-    # in this process (no on-disk .o yet, and possibly not flushed).
-    existing, binding = _find_match()
+    # Reuse the same match when the group has not been flushed yet.
     if existing is not None:
         _clone_binding_to_wrapper(binding, existing, wrapper)
         output_manager.add_wrapper_to_group(group_key, wrapper)

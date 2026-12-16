@@ -212,7 +212,7 @@ def _register_static_definition(owner, member, pc_type, initializer, node, *, st
     from ..build.output_manager import get_output_manager
     from ..utils.path_utils import get_build_paths
 
-    filename = inspect.getfile(owner)
+    filename = os.path.realpath(inspect.getfile(owner))
     manager = get_output_manager()
     previous_group = owner.__dict__.get('_static_storage_groups', {}).get(member)
     group = manager.get_group(previous_group)

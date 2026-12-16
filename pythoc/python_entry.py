@@ -4,8 +4,9 @@ One copy of the unbox/box logic. Each function's Python entry calls these
 and then calls its own kernel directly.
 """
 
-from pythoc import array, compile, f64, i8, i32, i64, ptr, static, struct, u64, void
+from pythoc import array, compile, f64, func, i8, i32, i64, ptr, static, struct, u64, void
 from pythoc.artifact import ArtifactRole
+from pythoc.builtin_entities._scalar_payload import U64, F32, F64, BOOL
 from pythoc.build.output_manager import get_output_manager
 from pythoc.cpy_api import (
     PyByteArray_AsString,
@@ -32,6 +33,8 @@ from pythoc.cpy_api import (
     PyModule_Create2,
     PyObject_CallNoArgs,
     PyObject_GetAttrString,
+    PyObject_SetAttrString,
+    PyObject_Vectorcall,
     PyTuple_GetItem,
     PyTuple_New,
     PyTuple_SetItem,
@@ -80,8 +83,20 @@ BufferView = struct[
 @compile(linkage='internal')
 class PyRuntime:
     literal_type: static[ptr[void]]
+    payload_type: static[ptr[void]]
+    get_type_data: static[ptr[void]]
     callable_type: static[ptr[void]]
     types: static[ptr[void]]
+
+
+@compile
+def pythoc_create_module(name: ptr[i8], methods: ptr[void]) -> ptr[void]:
+    defn: static[ModuleDef]
+    defn[0] = i64(1)
+    defn[5] = name
+    defn[7] = i64(-1)
+    defn[8] = methods
+    return PyModule_Create2(ptr(defn), i32(1013))
 
 
 @compile
@@ -99,12 +114,7 @@ def pythoc_make_module(
     methods[1][1] = install
     methods[1][2] = i32(8)
     methods[1][3] = "install runtime"
-    defn: static[ModuleDef]
-    defn[0] = i64(1)
-    defn[5] = name
-    defn[7] = i64(-1)
-    defn[8] = ptr[void](ptr(methods))
-    return PyModule_Create2(ptr(defn), i32(1013))
+    return pythoc_create_module(name, ptr[void](ptr(methods)))
 
 
 @compile
@@ -112,6 +122,8 @@ def pythoc_install_runtime(
     literal_ty: ptr[void],
     callable_ty: ptr[void],
     types: ptr[void],
+    payload_ty: ptr[void],
+    get_type_data: ptr[void],
 ) -> void:
     # IncRef the new values before DecRef-ing the old ones: reinstalling
     # the same object must not transiently drop it to refcount zero.
@@ -133,6 +145,13 @@ def pythoc_install_runtime(
     if i64(previous) != i64(0):
         Py_DecRef(previous)
 
+    previous = PyRuntime.payload_type
+    Py_IncRef(payload_ty)
+    PyRuntime.payload_type = payload_ty
+    PyRuntime.get_type_data = ptr[void](PyLong_AsUnsignedLongLong(get_type_data))
+    if i64(previous) != i64(0):
+        Py_DecRef(previous)
+
 
 @compile
 def pythoc_py_load(obj: ptr[void], offset: i64) -> ptr[void]:
@@ -140,14 +159,6 @@ def pythoc_py_load(obj: ptr[void], offset: i64) -> ptr[void]:
     at: ptr[i8] = raw + offset
     slot: ptr[ptr[void]] = ptr[ptr[void]](at)
     return slot[0]
-
-
-@compile
-def pythoc_py_store(obj: ptr[void], offset: i64, value: ptr[void]) -> void:
-    raw: ptr[i8] = ptr[i8](obj)
-    at: ptr[i8] = raw + offset
-    slot: ptr[ptr[void]] = ptr[ptr[void]](at)
-    slot[0] = value
 
 
 @compile
@@ -240,20 +251,31 @@ def pythoc_bytearray_id() -> i64:
     return i64(ptr(PyByteArray_Type))
 
 
-@compile
-def pythoc_unwrap(obj: ptr[void]) -> ptr[void]:
-    if i64(obj) == i64(0):
-        return obj
-    if pythoc_py_type_id(obj) == i64(PyRuntime.literal_type):
-        return pythoc_py_load(obj, i64(48))
-    return obj
+# Two words allocated by the public negative-basicsize API. Never index
+# into a Python object's header or its Python-managed slots for the payload.
+GetTypeData = func[ptr[void], ptr[void], ptr[void]]
+
+
+@compile(linkage='internal')
+def pythoc_payload(obj: ptr[void]) -> ptr[i64]:
+    address: ptr[void] = PyRuntime.get_type_data
+    if i64(address) == i64(0):
+        return ptr[i64](0)
+    get_data: GetTypeData = GetTypeData(address)
+    return ptr[i64](get_data(obj, PyRuntime.payload_type))
 
 
 @compile(linkage='internal')
 def pythoc_is_pending_value(obj: ptr[void]) -> i32:
     if i64(obj) == i64(0) or pythoc_py_type_id(obj) != i64(PyRuntime.literal_type):
         return i32(0)
-    return i32(i64(pythoc_py_load(obj, i64(64))) != i64(pythoc_none_ptr()))
+    data: ptr[i64] = pythoc_payload(obj)
+    if i64(data) != i64(0) and data[1] != i64(0):
+        return i32(0)
+    loader: ptr[void] = PyObject_GetAttrString(obj, "_value_loader")
+    pending: i32 = i32(i64(loader) != i64(pythoc_none_ptr()))
+    pythoc_release(loader)
+    return pending
 
 
 @compile(linkage='internal')
@@ -369,29 +391,41 @@ def pythoc_take_i64(obj: ptr[void]) -> i64:
     if i64(obj) == i64(0):
         pythoc_type_error("missing required argument")
         return i64(0)
-    return pythoc__as_i64(pythoc_unwrap(obj))
+    kind: i64 = pythoc_py_type_id(obj)
+    if kind == pythoc_long_id():
+        return PyLong_AsLongLong(obj)
+    if kind != i64(PyRuntime.literal_type):
+        return pythoc__as_i64(obj)
+    data: ptr[i64] = pythoc_payload(obj)
+    if i64(data) != i64(0):
+        tag: i64 = data[1]
+        if tag != i64(0) and tag != i64(F32) and tag != i64(F64):
+            if tag == i64(U64) and data[0] < i64(0):
+                pythoc_overflow_error("integer out of range")
+                return i64(0)
+            return data[0]
+    raw: ptr[void] = PyObject_GetAttrString(obj, "_value")
+    if i64(raw) == i64(0):
+        return i64(0)
+    value: i64 = pythoc__as_i64(raw)
+    Py_DecRef(raw)
+    return value
 
 
 @compile
 def pythoc_take_signed(obj: ptr[void], lo: i64, hi: i64) -> i64:
     value: i64 = pythoc_take_i64(obj)
-    if i64(PyErr_Occurred()) != i64(0):
-        return i64(0)
-    if value < lo:
-        pythoc_overflow_error("integer out of range")
-        return i64(0)
-    if value > hi:
-        pythoc_overflow_error("integer out of range")
+    # The entry checks PyErr before the native call. Preserve any error
+    # from conversion (notably -1 for an overflowing Python integer).
+    if value < lo or value > hi:
+        if i64(PyErr_Occurred()) == i64(0):
+            pythoc_overflow_error("integer out of range")
         return i64(0)
     return value
 
 
-@compile
-def pythoc_take_u64(obj: ptr[void]) -> u64:
-    if i64(obj) == i64(0):
-        pythoc_type_error("missing required argument")
-        return u64(0)
-    inner: ptr[void] = pythoc_unwrap(obj)
+@compile(linkage='internal')
+def pythoc_plain_take_u64(inner: ptr[void]) -> u64:
     kind: i64 = pythoc_py_type_id(inner)
     if kind == pythoc_bool_id():
         if pythoc_is_true(inner) == i32(1):
@@ -402,13 +436,31 @@ def pythoc_take_u64(obj: ptr[void]) -> u64:
         return u64(0)
     return PyLong_AsUnsignedLongLong(inner)
 
-
 @compile
-def pythoc_take_f64(obj: ptr[void]) -> f64:
+def pythoc_take_u64(obj: ptr[void]) -> u64:
     if i64(obj) == i64(0):
         pythoc_type_error("missing required argument")
-        return f64(0.0)
-    inner: ptr[void] = pythoc_unwrap(obj)
+        return u64(0)
+    if pythoc_py_type_id(obj) != i64(PyRuntime.literal_type):
+        return pythoc_plain_take_u64(obj)
+    data: ptr[i64] = pythoc_payload(obj)
+    if i64(data) != i64(0):
+        tag: i64 = data[1]
+        if tag != i64(0) and tag != i64(F32) and tag != i64(F64):
+            if tag != i64(U64) and data[0] < i64(0):
+                pythoc_overflow_error("integer out of range")
+                return u64(0)
+            return u64(data[0])
+    raw: ptr[void] = PyObject_GetAttrString(obj, "_value")
+    if i64(raw) == i64(0):
+        return u64(0)
+    result: u64 = pythoc_plain_take_u64(raw)
+    Py_DecRef(raw)
+    return result
+
+
+@compile(linkage='internal')
+def pythoc_plain_take_f64(inner: ptr[void]) -> f64:
     kind: i64 = pythoc_py_type_id(inner)
     if kind == pythoc_bool_id():
         if pythoc_is_true(inner) == i32(1):
@@ -421,13 +473,32 @@ def pythoc_take_f64(obj: ptr[void]) -> f64:
     pythoc_type_error("expected a real number")
     return f64(0.0)
 
-
 @compile
-def pythoc_take_bool(obj: ptr[void]) -> i32:
+def pythoc_take_f64(obj: ptr[void]) -> f64:
     if i64(obj) == i64(0):
         pythoc_type_error("missing required argument")
-        return i32(0)
-    inner: ptr[void] = pythoc_unwrap(obj)
+        return f64(0.0)
+    if pythoc_py_type_id(obj) != i64(PyRuntime.literal_type):
+        return pythoc_plain_take_f64(obj)
+    data: ptr[i64] = pythoc_payload(obj)
+    if i64(data) != i64(0):
+        tag: i64 = data[1]
+        if tag == i64(F32) or tag == i64(F64):
+            return ptr[f64](data)[0]
+        if tag == i64(U64):
+            return f64(u64(data[0]))
+        if tag != i64(0):
+            return f64(data[0])
+    raw: ptr[void] = PyObject_GetAttrString(obj, "_value")
+    if i64(raw) == i64(0):
+        return f64(0.0)
+    result: f64 = pythoc_plain_take_f64(raw)
+    Py_DecRef(raw)
+    return result
+
+
+@compile(linkage='internal')
+def pythoc_plain_take_bool(inner: ptr[void]) -> i32:
     kind: i64 = pythoc_py_type_id(inner)
     if kind == pythoc_bool_id():
         return pythoc_is_true(inner)
@@ -438,13 +509,26 @@ def pythoc_take_bool(obj: ptr[void]) -> i32:
     pythoc_type_error("expected a bool")
     return i32(0)
 
-
 @compile
-def pythoc_take_ptr(obj: ptr[void]) -> i64:
+def pythoc_take_bool(obj: ptr[void]) -> i32:
     if i64(obj) == i64(0):
-        pythoc_type_error("expected a pointer")
-        return i64(0)
-    inner: ptr[void] = pythoc_unwrap(obj)
+        pythoc_type_error("missing required argument")
+        return i32(0)
+    if pythoc_py_type_id(obj) != i64(PyRuntime.literal_type):
+        return pythoc_plain_take_bool(obj)
+    data: ptr[i64] = pythoc_payload(obj)
+    if i64(data) != i64(0) and data[1] == i64(BOOL):
+        return i32(data[0])
+    raw: ptr[void] = PyObject_GetAttrString(obj, "_value")
+    if i64(raw) == i64(0):
+        return i32(0)
+    result: i32 = pythoc_plain_take_bool(raw)
+    Py_DecRef(raw)
+    return result
+
+
+@compile(linkage='internal')
+def pythoc_plain_take_ptr(inner: ptr[void]) -> i64:
     if pythoc_is_none(inner) == i32(1):
         return i64(0)
     kind: i64 = pythoc_py_type_id(inner)
@@ -483,6 +567,23 @@ def pythoc_take_ptr(obj: ptr[void]) -> i64:
     PyErr_Clear()
     pythoc_type_error("expected a pointer")
     return i64(0)
+
+@compile
+def pythoc_take_ptr(obj: ptr[void]) -> i64:
+    if i64(obj) == i64(0):
+        pythoc_type_error("expected a pointer")
+        return i64(0)
+    kind: i64 = pythoc_py_type_id(obj)
+    if kind == pythoc_bytes_id():
+        return i64(PyBytes_AsString(obj))
+    if kind != i64(PyRuntime.literal_type):
+        return pythoc_plain_take_ptr(obj)
+    raw: ptr[void] = PyObject_GetAttrString(obj, "_value")
+    if i64(raw) == i64(0):
+        return i64(0)
+    result: i64 = pythoc_plain_take_ptr(raw)
+    Py_DecRef(raw)
+    return result
 
 
 @compile
@@ -577,12 +678,8 @@ def pythoc_buffer_addr(obj: ptr[void]) -> i64:
     return i64(0)
 
 
-@compile
-def pythoc_fill_wide(obj: ptr[void], dest: ptr[i8], is_signed: i32) -> i32:
-    if i64(obj) == i64(0):
-        pythoc_type_error("missing required argument")
-        return i32(1)
-    inner: ptr[void] = pythoc_unwrap(obj)
+@compile(linkage='internal')
+def pythoc_plain_fill_wide(inner: ptr[void], dest: ptr[i8], is_signed: i32) -> i32:
     kind: i64 = pythoc_py_type_id(inner)
     if kind == pythoc_bool_id():
         if pythoc_is_true(inner) == i32(1):
@@ -595,13 +692,23 @@ def pythoc_fill_wide(obj: ptr[void], dest: ptr[i8], is_signed: i32) -> i32:
         return i32(1)
     return _PyLong_AsByteArray(inner, dest, u64(16), i32(1), is_signed)
 
-
 @compile
-def pythoc_fill_bytes(obj: ptr[void], dest: ptr[i8], n: i64) -> i32:
+def pythoc_fill_wide(obj: ptr[void], dest: ptr[i8], is_signed: i32) -> i32:
     if i64(obj) == i64(0):
-        pythoc_type_error("expected bytes")
+        pythoc_type_error("missing required argument")
         return i32(1)
-    inner: ptr[void] = pythoc_unwrap(obj)
+    if pythoc_py_type_id(obj) != i64(PyRuntime.literal_type):
+        return pythoc_plain_fill_wide(obj, dest, is_signed)
+    raw: ptr[void] = PyObject_GetAttrString(obj, "_value")
+    if i64(raw) == i64(0):
+        return i32(1)
+    result: i32 = pythoc_plain_fill_wide(raw, dest, is_signed)
+    Py_DecRef(raw)
+    return result
+
+
+@compile(linkage='internal')
+def pythoc_plain_fill_bytes(inner: ptr[void], dest: ptr[i8], n: i64) -> i32:
     kind: i64 = pythoc_py_type_id(inner)
     src: ptr[i8] = ptr[i8](0)
     size: i64 = i64(0)
@@ -629,6 +736,20 @@ def pythoc_fill_bytes(obj: ptr[void], dest: ptr[i8], n: i64) -> i32:
     memcpy(dest, src, u64(n))
     return i32(0)
 
+@compile
+def pythoc_fill_bytes(obj: ptr[void], dest: ptr[i8], n: i64) -> i32:
+    if i64(obj) == i64(0):
+        pythoc_type_error("expected bytes")
+        return i32(1)
+    if pythoc_py_type_id(obj) != i64(PyRuntime.literal_type):
+        return pythoc_plain_fill_bytes(obj, dest, n)
+    raw: ptr[void] = PyObject_GetAttrString(obj, "_value")
+    if i64(raw) == i64(0):
+        return i32(1)
+    result: i32 = pythoc_plain_fill_bytes(raw, dest, n)
+    Py_DecRef(raw)
+    return result
+
 
 @compile
 def pythoc_zero_bytes(dest: ptr[i8], n: i64) -> void:
@@ -643,14 +764,20 @@ def pythoc_field_item(src: ptr[void], index: i64, name: ptr[i8]) -> ptr[void]:
     if i64(src) == i64(0):
         return src
     if pythoc_py_type_id(src) == i64(PyRuntime.literal_type):
-        fields: ptr[void] = pythoc_py_load(src, i64(32))
-        if i64(fields) != i64(0):
-            if i64(fields) != i64(pythoc_none_ptr()):
-                if pythoc_py_type_id(fields) == pythoc_dict_id():
-                    got: ptr[void] = PyDict_GetItemString(fields, name)
-                    if i64(got) != i64(0):
-                        return pythoc_own_value(got)
-        return pythoc_field_item(pythoc_py_load(src, i64(48)), index, name)
+        fields: ptr[void] = PyObject_GetAttrString(src, "_fields")
+        if i64(fields) == i64(0):
+            return fields
+        if pythoc_py_type_id(fields) == pythoc_dict_id():
+            got: ptr[void] = PyDict_GetItemString(fields, name)
+            if i64(got) != i64(0):
+                item: ptr[void] = pythoc_own_value(got)
+                Py_DecRef(fields)
+                return item
+        Py_DecRef(fields)
+        raw: ptr[void] = PyObject_GetAttrString(src, "_raw_value")
+        result: ptr[void] = pythoc_field_item(raw, index, name)
+        pythoc_release(raw)
+        return result
     if pythoc_py_type_id(src) == pythoc_tuple_id():
         if index < PyTuple_Size(src):
             return pythoc_own_value(PyTuple_GetItem(src, index))
@@ -675,47 +802,50 @@ def pythoc_field_item(src: ptr[void], index: i64, name: ptr[i8]) -> ptr[void]:
 
 
 @compile
-def pythoc_box_new(type_name: ptr[i8]) -> ptr[void]:
-    ty: ptr[void] = PyDict_GetItemString(PyRuntime.types, type_name)
-    if i64(ty) == i64(0):
-        pythoc_type_error("unknown PythoC type")
-        return ptr[void](0)
+def pythoc_box_scalar(bits: i64, tag: i64) -> ptr[void]:
     obj: ptr[void] = PyType_GenericAlloc(PyRuntime.literal_type, i64(0))
     if i64(obj) == i64(0):
         return obj
-    Py_IncRef(ty)
-    pythoc_py_store(obj, i64(40), ty)
-    blank: ptr[void] = pythoc_none_ptr()
-    Py_IncRef(blank)
-    pythoc_py_store(obj, i64(32), blank)
-    Py_IncRef(blank)
-    pythoc_py_store(obj, i64(24), blank)
-    Py_IncRef(blank)
-    pythoc_py_store(obj, i64(16), blank)
-    Py_IncRef(blank)
-    pythoc_py_store(obj, i64(56), blank)
-    Py_IncRef(blank)
-    pythoc_py_store(obj, i64(64), blank)
+    data: ptr[i64] = pythoc_payload(obj)
+    if i64(data) == i64(0):
+        Py_DecRef(obj)
+        return ptr[void](0)
+    data[0] = bits
+    data[1] = tag
     return obj
 
 
 @compile
+def pythoc_box_float(value: f64, tag: i64) -> ptr[void]:
+    return pythoc_box_scalar(ptr[i64](ptr(value))[0], tag)
+
+
+@compile
 def pythoc_box_value(type_name: ptr[i8], value: ptr[void]) -> ptr[void]:
-    obj: ptr[void] = pythoc_box_new(type_name)
-    if i64(obj) == i64(0):
-        return obj
-    pythoc_py_store(obj, i64(48), value)
+    # Non-scalar and legacy results use the ordinary pc_literal constructor.
+    if i64(value) == i64(0):
+        return value
+    ty: ptr[void] = PyDict_GetItemString(PyRuntime.types, type_name)
+    if i64(ty) == i64(0):
+        Py_DecRef(value)
+        pythoc_type_error("unknown PythoC type")
+        return ptr[void](0)
+    args: array[ptr[void], 2]
+    args[0] = value
+    args[1] = ty
+    obj: ptr[void] = PyObject_Vectorcall(
+        PyRuntime.literal_type, ptr[ptr[void]](ptr(args)), u64(2), ptr[void](0))
+    Py_DecRef(value)
     return obj
 
 
 @compile
 def pythoc_box_fields(obj: ptr[void], fields: ptr[void], names: ptr[void]) -> void:
-    previous: ptr[void] = pythoc_py_load(obj, i64(32))
-    pythoc_release(previous)
-    pythoc_py_store(obj, i64(32), fields)
-    previous = pythoc_py_load(obj, i64(24))
-    pythoc_release(previous)
-    pythoc_py_store(obj, i64(24), names)
+    if i64(obj) != i64(0):
+        if PyObject_SetAttrString(obj, "_fields", fields) == i32(0):
+            PyObject_SetAttrString(obj, "_field_names", names)
+    pythoc_release(fields)
+    pythoc_release(names)
 
 
 @compile
@@ -774,44 +904,6 @@ def pythoc_box_wide(src: ptr[i8], is_signed: i32, type_name: ptr[i8]) -> ptr[voi
         return num
     return pythoc_box_value(type_name, num)
 
-
-def _check_literal_layout():
-    """Pin the pc_literal instance-slot offsets the compiled helpers use.
-
-    ``unwrap`` and ``box_new`` use the payload at byte offset 48 of the
-    object.  That offset is an artifact of how CPython lays out
-    ``pc_literal.__slots__`` members; a silent reorder would corrupt
-    every boundary crossing, so verify it eagerly at import time.
-    """
-    import ctypes
-
-    from .builtin_entities.pc_literal import pc_literal
-
-    expected = (
-        (16, '_ctypes_owner'),
-        (24, '_field_names'),
-        (32, '_fields'),
-        (40, '_pc_type'),
-        (48, '_raw_value'),
-        (56, '_symbol_origin'),
-        (64, '_value_loader'),
-    )
-    probe = pc_literal(0, None)
-    base = id(probe)
-    for offset, name in expected:
-        value = ctypes.cast(
-            base + offset, ctypes.POINTER(ctypes.py_object),
-        )[0]
-        if value is not getattr(probe, name):
-            raise RuntimeError(
-                'pc_literal slot layout changed: offset {} no longer '
-                'holds {!r}; update the offsets in python_entry.py'.format(
-                    offset, name,
-                )
-            )
-
-
-_check_literal_layout()
 
 # Classify the producer before a caller requests an adapter or a link plan.
 get_output_manager().set_group_artifact_role(

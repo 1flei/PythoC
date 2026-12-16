@@ -5,9 +5,11 @@ import subprocess
 import sys
 
 from pythoc import (
-    alias_global, compile, compile_to_executable, compile_to_python_extension,
+    alias_global, compile, compile_to_executable,
     i32, i64, i128, static,
 )
+
+from pythoc.build import precompile_native_calls
 
 
 @compile
@@ -109,7 +111,7 @@ def run_checks():
         if 'add' not in native_symbols:
             raise SystemExit('native executable is missing the kernel symbol')
 
-    compile_to_python_extension(
+    precompile_native_calls(
         add, add_wide, custom_abs, update_counter,
         output_path=os.path.join(out_dir, '_pythoc_native'),
         module_name='_pythoc_native',

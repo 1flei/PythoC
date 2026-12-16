@@ -100,7 +100,7 @@ class FunctionBindingState:
     specialize: Optional[Any] = None
     referenced_names: frozenset[str] = field(default_factory=frozenset)
     compilation_globals: Dict[str, Any] = field(default_factory=dict)
-    registration_identity: Optional[str] = None
+    registration_identity: Optional[tuple] = None
     wrapper: Optional[Any] = None
     # Ephemeral: ActiveCompileFrame of this binding's in-flight (or last)
     # compile, set by compiler.py so compile callbacks can harvest

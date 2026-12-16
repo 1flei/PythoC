@@ -111,18 +111,40 @@ class TestCachedObjectCoversPendingSymbols(unittest.TestCase):
             self.om._cached_object_covers_pending_symbols(self.group_key, group)
         )
 
-    def test_registration_keys_are_compared_in_full_and_persisted(self):
-        self._save_cached_deps(['same-short-index'])
-        deps = self.tracker.get_or_create_group_deps(self.group_key)
-        deps.registration_identities = ['full-old-type-id']
-        self.tracker.save_deps(self.group_key, self.obj_file)
-        self.assertEqual(self.tracker.load_deps(self.obj_file).registration_identities,
-                         ['full-old-type-id'])
-        group = self._group(['same-short-index'])
-        group['_registration_identities'] = {'f': 'full-new-type-id'}
-        self.assertFalse(self.om._cached_object_covers_pending_symbols(self.group_key, group))
-        group['_registration_identities']['f'] = 'full-old-type-id'
-        self.assertTrue(self.om._cached_object_covers_pending_symbols(self.group_key, group))
+    def test_dependency_manifest_excludes_registration_graphs(self):
+        import json
+        from pathlib import Path
+
+        self._save_cached_deps(['unchanged'])
+        deps = json.loads(Path(self.tracker.get_deps_file_path(self.obj_file)).read_bytes())
+        self.assertNotIn('registration_identities', deps)
+        self.assertTrue(self.om._cached_object_covers_pending_symbols(
+            self.group_key, self._group(['unchanged'])))
+
+    def test_disk_snapshot_reused_until_file_changes(self):
+        import json
+        from unittest.mock import patch
+
+        self._save_cached_deps(['same'], symbols=('first',))
+        path = self.tracker.get_deps_file_path(self.obj_file)
+        with patch('pythoc.build.deps.json.load', wraps=json.load) as load:
+            self.assertTrue(self.om._cached_object_covers_pending_symbols(
+                self.group_key, self._group(['same'])))
+            self.assertEqual(self.tracker.load_deps(self.obj_file).compiled_symbols, ['first'])
+            self.assertEqual(load.call_count, 1)
+
+            # An independent compiler can publish a same-size replacement.
+            saved = os.stat(path)
+            with open(path) as stream:
+                updated = stream.read().replace('"first"', '"other"')
+            with open(path + '.new', 'w') as stream:
+                stream.write(updated)
+            os.utime(path + '.new', ns=(saved.st_atime_ns, saved.st_mtime_ns))
+            os.replace(path + '.new', path)
+            self.assertEqual(self.tracker.load_deps(self.obj_file).compiled_symbols, ['other'])
+            self.assertEqual(load.call_count, 2)
+            os.remove(path)
+            self.assertIsNone(self.tracker.load_deps(self.obj_file))
 
     def test_changed_target_is_not_covered(self):
         self._save_cached_deps(['aaa'])

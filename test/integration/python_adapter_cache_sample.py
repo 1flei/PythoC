@@ -47,6 +47,7 @@ def main():
         ),
         module_name='_cache_sample',
     )
+    specs[0]["standalone"] = True
     extension_key = _adapter_object_path(
         extension,
         specs,

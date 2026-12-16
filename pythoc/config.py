@@ -208,6 +208,16 @@ _register(
     'Sampled when each compile group is flushed.',
 )
 _register(
+    'build_dir', 'PC_BUILD_DIR', 'build', _to_str,
+    'Root for generated objects, libraries and Python runtime caches.',
+    'Set before registering compilation units. Explicit output paths win.',
+)
+_register(
+    'native_manifest', 'PC_NATIVE_MANIFEST', '', _to_str,
+    'Path to an installed Python adapter manifest.',
+    'Read when looking up installed adapters. PYTHOC_NATIVE_MANIFEST is a legacy fallback.',
+)
+_register(
     'build_workers', 'PC_BUILD_WORKERS', 0, _to_int,
     'Max worker threads for the build scheduler.  0 (or unset) means '
     'auto: os.cpu_count().',

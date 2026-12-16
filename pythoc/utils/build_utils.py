@@ -4,6 +4,7 @@ import inspect
 import os
 import sys
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from .path_utils import build_directory
 
 
 def get_source_file_from_caller(offset: int = 0) -> str:
@@ -23,14 +24,6 @@ def get_source_file_from_caller(offset: int = 0) -> str:
     raise RuntimeError("Cannot detect source file. Please provide source_file parameter.")
 
 
-def _rel_path_for_source(source_file: str) -> str:
-    cwd = os.getcwd()
-    if source_file.startswith(cwd + os.sep) or source_file.startswith(cwd + '/'):
-        return os.path.relpath(source_file, cwd)
-    base_name = os.path.splitext(os.path.basename(source_file))[0]
-    return f"external/{base_name}"
-
-
 def determine_output_path(source_file: str, output_path: Optional[str] = None) -> str:
     """Determine the output executable path."""
     if output_path is not None:
@@ -38,9 +31,8 @@ def determine_output_path(source_file: str, output_path: Optional[str] = None) -
             return output_path + '.exe'
         return output_path
 
-    rel_path = _rel_path_for_source(source_file)
     base_name = os.path.splitext(os.path.basename(source_file))[0]
-    output_dir = os.path.join('build', os.path.dirname(rel_path))
+    output_dir = build_directory(source_file)
     exe_path = os.path.join(output_dir, base_name)
 
     if sys.platform == 'win32':
@@ -63,11 +55,10 @@ def determine_library_output_path(
             return output_path + extension
         return output_path
 
-    rel_path = _rel_path_for_source(source_file)
     base_name = os.path.splitext(os.path.basename(source_file))[0]
     if use_lib_prefix and not base_name.startswith('lib'):
         base_name = 'lib' + base_name
-    output_dir = os.path.join('build', os.path.dirname(rel_path))
+    output_dir = build_directory(source_file)
     return os.path.join(output_dir, base_name + extension)
 
 
@@ -79,17 +70,15 @@ def determine_header_output_path(
     if output_path is not None:
         return output_path if output_path.endswith('.h') else output_path + '.h'
 
-    rel_path = _rel_path_for_source(source_file)
     base_name = os.path.splitext(os.path.basename(source_file))[0]
-    output_dir = os.path.join('build', os.path.dirname(rel_path))
+    output_dir = build_directory(source_file)
     return os.path.join(output_dir, base_name + '.h')
 
 
 def get_object_file_path(source_file: str) -> str:
     """Convert source file path to corresponding object file path."""
-    rel_path = _rel_path_for_source(source_file)
     base_name = os.path.splitext(os.path.basename(source_file))[0]
-    return os.path.join('build', os.path.dirname(rel_path), base_name + '.o')
+    return os.path.join(build_directory(source_file), base_name + '.o')
 
 
 def collect_object_files(source_files: List[str]) -> List[str]:
@@ -365,14 +354,36 @@ def compile_to_python_extension(
     module_name: str = '_pythoc_native',
     source_file: Optional[str] = None,
 ) -> str:
-    """Compile selected @compile symbols into one CPython extension.
+    """Build an importable CPython module with named Python functions.
 
-    This target adds Python adapters around the existing kernel objects.
-    Executable, static-library, and dynamic-library targets do not use it.
+    The module accepts scalar arguments and returns ordinary Python values.
+    It requires neither PythoC nor the decorated source or a manifest.
+    Use pythoc.build.precompile_native_calls to prebind @compile instead.
     """
     from ..python_adapter import compile_python_extension
 
-    frame = _caller_frame()
+    return _build_python_module(compile_python_extension, symbols, output_path,
+                                module_name, source_file, _caller_frame())
+
+
+def precompile_native_calls(
+    *symbols: Any,
+    output_path: Optional[str] = None,
+    module_name: str = '_pythoc_calls',
+    source_file: Optional[str] = None,
+) -> str:
+    """Precompile typed @compile calls for use with config.native_manifest.
+
+    Returns the adapter module path. Ship the adjacent _pythoc_manifest.json
+    with the adapter and the decorated Python sources.
+    """
+    from ..python_adapter import compile_native_adapters
+
+    return _build_python_module(compile_native_adapters, symbols, output_path,
+                                module_name, source_file, _caller_frame())
+
+
+def _build_python_module(builder, symbols, output_path, module_name, source_file, frame):
     source_file = _source_file_from_frame(frame, source_file)
     selected_symbols = _resolve_export_symbols(symbols, frame)
     if output_path is None:
@@ -386,7 +397,7 @@ def compile_to_python_extension(
             os.path.dirname(output_path),
             module_name.split('.')[-1],
         )
-    return compile_python_extension(selected_symbols, output_path, module_name)
+    return builder(selected_symbols, os.fspath(output_path), module_name)
 
 
 def export_c_headers(

@@ -1188,7 +1188,7 @@ class TypeRelationsTest(unittest.TestCase):
         flush_all_pending_outputs()
         self.assertEqual(first(42), 42)
 
-    def test_type_inputs_invalidate_cached_object_across_processes(self):
+    def test_explicit_type_suffix_selects_cached_object_across_processes(self):
         import os
         import subprocess
         import sys

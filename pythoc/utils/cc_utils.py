@@ -5,6 +5,7 @@ Provides functions to compile C source files to object files.
 Used by cimport to compile .c sources when compile_sources=True.
 """
 
+from ..config import config
 import os
 import sys
 import shutil
@@ -147,7 +148,7 @@ def compile_c_to_object(source_path: str, output_path: Optional[str] = None,
     # Determine output path
     if output_path is None:
         if cache_dir is None:
-            cache_dir = os.path.join('build', 'cimport', cache_hash)
+            cache_dir = os.path.join(config.build_dir, 'cimport', cache_hash)
         os.makedirs(cache_dir, exist_ok=True)
         basename = os.path.splitext(os.path.basename(source_path))[0]
         output_path = os.path.join(cache_dir, f'{basename}.o')

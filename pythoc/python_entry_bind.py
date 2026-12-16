@@ -8,7 +8,7 @@ python_entry.
 import ast
 import os
 
-from pythoc import array, f64, i8, i32, i64, linear, meta, ptr, u64, void
+from pythoc import array, f64, i8, i32, i64, linear, meta, ptr, static, u64, void
 from pythoc.builtin_entities.func import func as func_type
 from pythoc.builtin_entities.offsetof import offsetof
 from pythoc.cpy_api import (
@@ -21,6 +21,7 @@ from pythoc.cpy_api import (
     PyTuple_GetItem,
     PyTuple_New,
     PyTuple_SetItem,
+    PyTuple_Size,
     PyUnicode_CompareWithASCIIString,
     PyUnicode_FromString,
     _PyLong_FromByteArray,
@@ -34,6 +35,8 @@ from pythoc.python_entry import (
     pythoc_box_f64 as box_f64,
     pythoc_box_fields as box_fields,
     pythoc_box_i64 as box_i64,
+    pythoc_box_scalar as box_scalar,
+    pythoc_box_float as box_float,
     pythoc_box_u64 as box_u64,
     pythoc_box_value as box_value,
     pythoc_box_wide as box_wide,
@@ -45,6 +48,8 @@ from pythoc.python_entry import (
     pythoc_none_ref as none_ref,
     pythoc_install_runtime,
     pythoc_make_module,
+    pythoc_create_module,
+    Meth,
     pythoc_materialize_values as materialize_values,
     pythoc_release as release,
     pythoc_take_bool as take_bool,
@@ -252,21 +257,22 @@ def _kind_flags(form):
 
 # The vectorcall entry. bind_names and tail are the only statement holes.
 @meta.quote
-def _entry(slots_n, count, bind_names, tail, *, args, kwnames, nargsf):
-    slots: array[ptr[void], slots_n]
-    names: array[ptr[i8], slots_n]
-    bind_names
-    if bind_args(
-        args,
-        nargsf,
-        kwnames,
-        ptr[ptr[i8]](ptr(names)),
-        i64(count),
-        ptr[ptr[void]](ptr(slots)),
-    ) != i32(0):
-        return ptr[void](0)
-    if materialize_values(ptr[ptr[void]](ptr(slots)), i64(count)) != i32(0):
-        return ptr[void](0)
+def _entry(slots_n, count, bind_names, materialize, tail, *, args, kwnames, nargsf):
+    # Full positional calls borrow the vectorcall stack, including when
+    # PY_VECTORCALL_ARGUMENTS_OFFSET occupies the high bit of nargsf.
+    slots: ptr[ptr[void]] = args
+    storage: array[ptr[void], slots_n]
+    if i64(kwnames) != i64(0) or (nargsf & i64(9223372036854775807)) != i64(count):
+        names: array[ptr[i8], slots_n]
+        bind_names
+        slots = ptr[ptr[void]](ptr(storage))
+        if bind_args(
+            args, nargsf, kwnames, ptr[ptr[i8]](ptr(names)), i64(count), slots,
+        ) != i32(0):
+            return ptr[void](0)
+    if materialize:
+        if materialize_values(slots, i64(count)) != i32(0):
+            return ptr[void](0)
     tail
 
 
@@ -485,6 +491,16 @@ def _plain_scalar(
 
 
 @meta.quote
+def _inline_integer(tag, *, result):
+    return box_scalar(i64(result), i64(tag))
+
+
+@meta.quote
+def _inline_float(tag, *, result):
+    return box_float(f64(result), i64(tag))
+
+
+@meta.quote
 def _box_result(
     type_name,
     as_int, as_u64, as_float, as_bool, as_ptr, as_wide, as_blob,
@@ -641,14 +657,37 @@ def _address_hit(export_id, fn, *, arg):
 
 @meta.quote
 def _install_entry(*, arg):
-    if i64(arg) == i64(0):
-        type_error("install_runtime expected a tuple")
+    if i64(arg) == i64(0) or PyTuple_Size(arg) != i64(5):
+        type_error("install_runtime expected five runtime objects")
         return ptr[void](0)
     lit: ptr[void] = PyTuple_GetItem(arg, i64(0))
     call: ptr[void] = PyTuple_GetItem(arg, i64(1))
     types: ptr[void] = PyTuple_GetItem(arg, i64(2))
-    pythoc_install_runtime(lit, call, types)
+    payload: ptr[void] = PyTuple_GetItem(arg, i64(3))
+    get_data: ptr[void] = PyTuple_GetItem(arg, i64(4))
+    pythoc_install_runtime(lit, call, types, payload, get_data)
     return none_ref()
+
+
+@meta.quote
+def _method(index, name, entry, *, methods):
+    methods[index][0] = name
+    methods[index][1] = ptr[void](entry)
+    # METH_FASTCALL | METH_KEYWORDS matches the generated vectorcall entry.
+    methods[index][2] = i32(130)
+
+
+@meta.quote
+def _standalone_init(module_name, size, entries):
+    methods: static[array[Meth, size]]
+    entries
+    return pythoc_create_module(module_name, ptr[void](ptr(methods)))
+
+
+@meta.quote
+def _plain_return(value, parts):
+    parts
+    return value
 
 
 @meta.quote
@@ -780,8 +819,6 @@ def _load_param(bind, dst, index, form, default):
         src = bind.fresh('p')
         return _load_required(index, src, _fill(bind, dst, src, form), slots='slots')
     kind = form['kind']
-    if default[0] == 'none' and kind in ('int', 'u64', 'f32', 'f64', 'bool', 'ptr'):
-        return _scalar_default(bind, dst, index, form, _default_number(default, kind))
     if default[0] == 'none':
         src = bind.fresh('p')
         return _load_optional(
@@ -905,6 +942,11 @@ def _plain_dims(bind, src, form, dims, prefix):
 
 
 def _box_return(bind, form):
+    from .builtin_entities._scalar_payload import tag_for
+    tag = tag_for(form['peeled'])
+    if tag:
+        template = _inline_float if form['kind'] in ('f32', 'f64') else _inline_integer
+        return template(tag, result='result')
     if form['kind'] == 'void':
         return []
     type_name = meta.const(form['peeled'].get_name())
@@ -1182,13 +1224,19 @@ def build_entry(spec):
         loads.append(_load_param(bind, name, index, form, default))
     linears = rebuilds + mints
     call = _kernel_call(arg_names)
+    standalone = spec.get('standalone', False)
     if returns['kind'] == 'void':
         returned = _void_returned(call)
     else:
+        if standalone:
+            value, parts = _plain(bind, 'result', returns)
+            box = _plain_return(value, parts)
+        else:
+            box = _box_return(bind, returns)
         returned = _returned(
             bind.alias(returns['type']),
             call,
-            _box_return(bind, returns),
+            box,
         )
     count = len(spec['names'])
     bind_names = [
@@ -1196,8 +1244,11 @@ def build_entry(spec):
         for index, text in enumerate(spec['names'])
     ]
     tail = _tail(loads, linears, returned)
+    # Scalar converters read the literal's _value on demand. Only compound
+    # reconstruction needs to force pending fields before accessing them.
+    materialize = any(form['kind'] not in _SCALAR for form in params)
     body = _entry(
-        count or 1, count, bind_names, tail,
+        count or 1, count, bind_names, meta.const(materialize), tail,
         args='args', kwnames='kwnames', nargsf='nargsf',
     )
     return body.stmts, bind
@@ -1306,38 +1357,45 @@ def compile_adapter_object(specs, group_key, init_symbol, module_name):
         ))
 
     if init_symbol:
-        hits = []
-        for spec, wrapper in zip(specs, wrappers):
-            hit = _address_hit(meta.const(spec['export_id']), wrapper, arg='arg')
-            hits.append(hit)
-        address_body = _adapter_address(hits, arg='arg')
-        address_globals = {}
-        address_globals['__name__'] = 'pythoc.python_entry_bind'
-        address = _compile_one(
-            'pythoc_adapter_address',
-            _object_args(),
-            ptr[void],
-            address_body.stmts,
-            address_globals,
-            source_file,
-            group_key,
-        )
-        install = _install_entry(arg='arg')
-        install_globals = {}
-        install_globals['__name__'] = 'pythoc.python_entry_bind'
-        install_wrapper = _compile_one(
-            'pythoc_install_entry',
-            _object_args(),
-            ptr[void],
-            install.stmts,
-            install_globals,
-            source_file,
-            group_key,
-        )
-        init = _init(
-            meta.const(module_name), pythoc_adapter_address=address,
-            pythoc_install_entry=install_wrapper,
-        )
+        if specs[0].get('standalone'):
+            entries = [
+                _method(index, meta.const(spec['python_name']), wrapper, methods='methods')
+                for index, (spec, wrapper) in enumerate(zip(specs, wrappers))
+            ]
+            init = _standalone_init(meta.const(module_name), len(entries) + 1, entries)
+        else:
+            hits = []
+            for spec, wrapper in zip(specs, wrappers):
+                hit = _address_hit(meta.const(spec['export_id']), wrapper, arg='arg')
+                hits.append(hit)
+            address_body = _adapter_address(hits, arg='arg')
+            address_globals = {}
+            address_globals['__name__'] = 'pythoc.python_entry_bind'
+            address = _compile_one(
+                'pythoc_adapter_address',
+                _object_args(),
+                ptr[void],
+                address_body.stmts,
+                address_globals,
+                source_file,
+                group_key,
+            )
+            install = _install_entry(arg='arg')
+            install_globals = {}
+            install_globals['__name__'] = 'pythoc.python_entry_bind'
+            install_wrapper = _compile_one(
+                'pythoc_install_entry',
+                _object_args(),
+                ptr[void],
+                install.stmts,
+                install_globals,
+                source_file,
+                group_key,
+            )
+            init = _init(
+                meta.const(module_name), pythoc_adapter_address=address,
+                pythoc_install_entry=install_wrapper,
+            )
         init_globals = {}
         init_globals['__name__'] = 'pythoc.python_entry_bind'
         _compile_one(

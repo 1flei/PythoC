@@ -291,7 +291,7 @@ selected()
         with CompileSession(), self.assertRaisesRegex(
                 SyntaxError, 'Unsupported Python syntax: Assert'):
             @compile
-            def selected(value: i32) -> i32:
+            def with_assert(value: i32) -> i32:
                 assert value > 0
                 return value
 
@@ -301,7 +301,7 @@ selected()
         with CompileSession(), self.assertRaisesRegex(
                 SyntaxError, 'Unsupported Python syntax: Try'):
             @compile
-            def selected(value: i32) -> i32:
+            def with_try(value: i32) -> i32:
                 try:
                     return value + 1
                 except ValueError:
@@ -313,7 +313,7 @@ selected()
         with CompileSession(), self.assertRaisesRegex(
                 SyntaxError, 'Unsupported Python syntax: Raise'):
             @compile
-            def selected(value: i32) -> i32:
+            def with_raise(value: i32) -> i32:
                 raise ValueError('unsupported')
 
             flush_all_pending_outputs()
@@ -322,7 +322,7 @@ selected()
         with CompileSession(), self.assertRaisesRegex(
                 SyntaxError, 'Unsupported Python syntax: Import'):
             @compile
-            def selected(value: i32) -> i32:
+            def with_import(value: i32) -> i32:
                 import math
                 return value
 
@@ -332,7 +332,7 @@ selected()
         with CompileSession(), self.assertRaisesRegex(
                 SyntaxError, 'Unsupported Python syntax: Delete'):
             @compile
-            def selected(value: i32) -> i32:
+            def with_delete(value: i32) -> i32:
                 del value
                 return 1
 
@@ -342,7 +342,7 @@ selected()
         with CompileSession(), self.assertRaisesRegex(
                 SyntaxError, 'Unsupported Python syntax: NamedExpr'):
             @compile
-            def selected(value: i32) -> i32:
+            def with_named_expression(value: i32) -> i32:
                 if (assigned := value) > 0:
                     return assigned
                 return 0
@@ -358,7 +358,7 @@ selected()
                 return value
 
             @compile
-            def selected(value: i32) -> i32:
+            def with_inline_assert(value: i32) -> i32:
                 return inline_assert(value)
 
             flush_all_pending_outputs()
@@ -449,11 +449,11 @@ selected()
     def test_pass_remains_a_valid_noop(self):
         with CompileSession():
             @compile
-            def selected(value: i32) -> i32:
+            def with_pass(value: i32) -> i32:
                 pass
                 return value + 1
 
-            self.assertEqual(selected(3), 4)
+            self.assertEqual(with_pass(3), 4)
 
 
 if __name__ == '__main__':

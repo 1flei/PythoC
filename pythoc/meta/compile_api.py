@@ -24,7 +24,7 @@ from ..registry import FunctionInfo, get_unified_registry
 from ..build.output_manager import get_output_manager
 from ..decorators.compile import get_compiler, _make_compile_callback, materialize_specialization
 from ..utils.naming import normalize_suffix
-from ..utils.path_utils import sanitize_filename, get_build_paths
+from ..utils.path_utils import build_directory, sanitize_filename, get_build_paths
 from ..logger import logger
 from ..source import SourceLocation, anchor_generated_ast
 
@@ -238,13 +238,7 @@ def compile_ast(
         )
     # Build output file paths
     if safe_scope or safe_csuffix or safe_esuffix:
-        cwd = os.getcwd()
-        if source_file.startswith(cwd + os.sep) or source_file.startswith(cwd + '/'):
-            rel_path = os.path.relpath(source_file, cwd)
-        else:
-            base = os.path.splitext(os.path.basename(source_file))[0]
-            rel_path = "external/{}".format(base)
-        build_dir = os.path.join('build', os.path.dirname(rel_path))
+        build_dir = build_directory(source_file)
         base = os.path.splitext(os.path.basename(source_file))[0]
 
         file_parts = [base]
@@ -289,7 +283,7 @@ def compile_ast(
 
     from ..build.cache import function_registration_identity
     registration_identity = function_registration_identity(
-        func_info, fn_ast, user_globals, _content)
+        func_info, fn_ast, user_globals, _content, output_manager.registration_labels)
     existing = next((item for item in output_manager.get_group_wrappers(group_key)
                      if item._binding.actual_func_name == actual_func_name), None)
     if existing is not None:
@@ -316,7 +310,6 @@ def compile_ast(
         group_key, compiler, ir_file, obj_file, so_file, source_file
     )
     compiler = group['compiler']
-    group.setdefault('_registration_identities', {})[actual_func_name] = registration_identity
 
     # #1/#9: Store content hash for cache invalidation
     if _ast_content_hash:

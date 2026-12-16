@@ -6,6 +6,8 @@ the callable. This module only binds the Python vectorcall endpoint.
 
 from __future__ import annotations
 
+from .config import config
+from functools import lru_cache
 import hashlib
 import importlib.util
 import inspect
@@ -16,6 +18,7 @@ import sysconfig
 import threading
 from typing import Any, Dict, Optional
 
+LITERAL_ABI = 4
 _extension_lock = threading.RLock()
 _extension_module = None
 _building_runtime = False
@@ -95,7 +98,8 @@ class _DeferredCallable:
             if native is not None:
                 return native
             func = self.__dict__['_deferred_func']
-            native = _native_callable(ensure_callable_extension(), func)
+            with config.override(build_dir=self._pythoc_build_dir):
+                native = _native_callable(ensure_callable_extension(), func)
             self.__dict__.pop('_deferred_func')
             self.__dict__.pop('_native_self')
             native.__dict__.update(self.__dict__)
@@ -128,6 +132,8 @@ def create_compiled_callable(func):
 
 
 def _set_callable_metadata(wrapper, func):
+    # The first Python call can happen after config.override has exited.
+    wrapper._pythoc_build_dir = os.path.abspath(config.build_dir)
     wrapper.__name__ = func.__name__
     wrapper.__qualname__ = getattr(func, '__qualname__', func.__name__)
     wrapper.__module__ = getattr(func, '__module__', None)
@@ -149,7 +155,8 @@ def _native_callable(extension, func):
     def _pythoc_resolve(bound=wrapper):
         bound._pythoc_resolve_owner = threading.get_ident()
         try:
-            resolve_compiled_callable(bound)
+            with config.override(build_dir=bound._pythoc_build_dir):
+                resolve_compiled_callable(bound)
         except BaseException as error:
             bound._pythoc_resolve_error = error
             raise
@@ -173,7 +180,8 @@ def _native_callable(extension, func):
 
     def _pythoc_pointer(bound=wrapper):
         if not bound.is_fast_bound():
-            resolve_compiled_callable(bound)
+            with config.override(build_dir=bound._pythoc_build_dir):
+                resolve_compiled_callable(bound)
         return int(bound._pythoc_kernel)
 
     wrapper._pythoc_resolve_owner = None
@@ -203,20 +211,24 @@ def resolve_compiled_callable(wrapper) -> None:
 
 def try_bind_installed_adapter(wrapper) -> bool:
     """Bind a wheel/package adapter when its manifest is already installed."""
+    if _building_runtime:
+        return False
     if wrapper.is_fast_bound():
         return True
     manifest_path = _find_manifest(wrapper)
     if manifest_path is None:
         return False
-    if isinstance(wrapper, _DeferredCallable):
-        # An installed manifest means this wrapper must bind at decoration
-        # time, which requires the native runtime; build it now.
-        wrapper = wrapper._bootstrap()
     manifest = _read_manifest(manifest_path)
     export_id = python_export_id(wrapper)
     export = manifest.get('exports', {}).get(export_id)
     if not export:
         return False
+    # Older adapters can write directly into the old pc_literal slots or
+    # return untyped numbers. Never bind them to a different object layout.
+    if manifest.get('literal_abi') != LITERAL_ABI:
+        return False
+    if isinstance(wrapper, _DeferredCallable):
+        wrapper = wrapper._bootstrap()
     module = _load_manifest_extension(manifest)
     install_module(module, [wrapper])
     address = module.adapter_address(export_id)
@@ -237,33 +249,34 @@ def python_export_id(wrapper) -> str:
 _ENTRY_TYPES = {}
 
 
+def _runtime_args(wrappers):
+    from .builtin_entities._scalar_payload import HAS_INLINE, ScalarPayload
+    from .builtin_entities.pc_literal import pc_literal
+
+    _collect_entry_types(wrappers)
+    # The entry runtime object can be reused across interpreters. Link no
+    # 3.12-only symbol into it, and never persist a process-local address.
+    get_data = 0
+    if HAS_INLINE:
+        import ctypes
+        get_data = ctypes.cast(ctypes.pythonapi.PyObject_GetTypeData, ctypes.c_void_p).value
+    return (pc_literal, ensure_callable_extension().PythoCCallable, _ENTRY_TYPES,
+            ScalarPayload, get_data)
+
+
 def install_library(library, wrappers):
     """Publish process-local type objects into one loaded entry."""
     import ctypes
 
-    from .builtin_entities.pc_literal import pc_literal
-
-    _collect_entry_types(wrappers)
     function = library.pythoc_install_runtime
-    function.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object]
+    function.argtypes = [ctypes.py_object] * 5
     function.restype = None
-    function(
-        pc_literal,
-        ensure_callable_extension().PythoCCallable,
-        _ENTRY_TYPES,
-    )
+    function(*_runtime_args(wrappers))
 
 
 def install_module(module, wrappers):
     """Publish process-local type objects through the extension method."""
-    from .builtin_entities.pc_literal import pc_literal
-
-    _collect_entry_types(wrappers)
-    module.install_runtime((
-        pc_literal,
-        ensure_callable_extension().PythoCCallable,
-        _ENTRY_TYPES,
-    ))
+    module.install_runtime(_runtime_args(wrappers))
 
 
 def _collect_entry_types(wrappers):
@@ -294,7 +307,7 @@ def _collect_entry_type(pc_type):
 
 
 def _find_manifest(wrapper) -> Optional[str]:
-    override = os.environ.get('PYTHOC_NATIVE_MANIFEST')
+    override = config.native_manifest or os.environ.get('PYTHOC_NATIVE_MANIFEST')
     if override:
         return override if os.path.isfile(override) else None
     binding = getattr(wrapper, '_binding', getattr(wrapper, '_state', None))
@@ -307,10 +320,21 @@ def _find_manifest(wrapper) -> Optional[str]:
 
 
 def _read_manifest(path: str) -> dict:
+    path = os.path.abspath(path)
+    stat = os.stat(path)
+    return _manifest_snapshot(path, stat.st_dev, stat.st_ino, stat.st_size,
+                              stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+@lru_cache(maxsize=8)
+def _manifest_snapshot(path, *stamp):
+    # Every decorated function consults the same package export table.
     with open(path, 'r', encoding='utf-8') as handle:
         manifest = json.load(handle)
     if manifest.get('schema') != 1:
         raise RuntimeError('unsupported PythoC native manifest: {}'.format(path))
+    if 'extension' in manifest:
+        manifest['extension'] = os.path.join(os.path.dirname(path), manifest['extension'])
     return manifest
 
 
@@ -373,8 +397,7 @@ def _runtime_stamp() -> str:
 def _extension_output() -> str:
     """Per-interpreter extension. Built on first use, never shipped."""
     suffix = sysconfig.get_config_var('EXT_SUFFIX') or '.so'
-    directory = os.path.join('build', 'python_runtime')
-    os.makedirs(directory, exist_ok=True)
+    directory = os.path.join(config.build_dir, 'python_runtime')
     return os.path.abspath(os.path.join(directory, '_callable' + suffix))
 
 

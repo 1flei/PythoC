@@ -12,6 +12,20 @@ from pythoc.cimport_clang import (
 )
 
 
+class TestEnumLayout(unittest.TestCase):
+    def test_cimport_enum_underlying_type_drives_emission_and_layout(self):
+        from pythoc import u64
+        from pythoc.cimport_ir import CDeclIR, CTypeIR, CModuleIR, CEnumValueIR
+        from pythoc.cimport_emitter import emit_pythoc_module, _LayoutModel
+        declaration = CDeclIR('enum', 'Wide', type=CTypeIR('primitive', 'u64'),
+                              values=[CEnumValueIR('__Large', 1 << 40)])
+        emitted = emit_pythoc_module(CModuleIR([declaration]), 'c')
+        self.assertIn('@enum(u64)', emitted)
+        self.assertIn(f'    __Large: None = {1 << 40}', emitted)
+        self.assertEqual(_LayoutModel([declaration]).type_layout(CTypeIR('enum', 'Wide')),
+                         (u64.get_size_bytes(), u64.get_alignment()))
+
+
 class TestClangBackendAvailability(unittest.TestCase):
     def test_missing_bindings_are_unavailable(self):
         with patch('pythoc.cimport_clang._load_cindex',

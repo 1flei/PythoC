@@ -1,5 +1,6 @@
 import os
 
+from ..config import config
 from .link_utils import get_shared_lib_extension
 
 
@@ -31,6 +32,17 @@ def sanitize_filename(name):
     return safe
 
 
+def build_directory(source_file):
+    """Use the same layout for produced artifacts and dependency lookups."""
+    cwd = os.getcwd()
+    source = os.path.normpath(source_file)
+    if source.startswith(os.path.join(cwd, '')):
+        directory = os.path.dirname(os.path.relpath(source, cwd))
+    else:
+        directory = 'external'
+    return os.path.join(config.build_dir, directory)
+
+
 def get_build_paths(source_file, suffix=None, scope=None):
     """
     Calculate build output paths (ir_file, obj_file, so_file).
@@ -43,19 +55,7 @@ def get_build_paths(source_file, suffix=None, scope=None):
     Returns:
         tuple: (build_dir, ir_file, obj_file, so_file)
     """
-    import os
-    cwd = os.getcwd()
-    
-    # Calculate relative path for build directory
-    if source_file.startswith(cwd + os.sep) or source_file.startswith(cwd + '/'):
-        rel_path = os.path.relpath(source_file, cwd)
-    else:
-        # For files outside cwd, use a safe relative path based on filename
-        # This prevents absolute paths in build_dir
-        base_name = os.path.splitext(os.path.basename(source_file))[0]
-        rel_path = f"external/{base_name}"
-    
-    build_dir = os.path.join('build', os.path.dirname(rel_path))
+    build_dir = build_directory(source_file)
     base_name = os.path.splitext(os.path.basename(source_file))[0]
     
     # Build filename with optional scope and suffix
@@ -71,22 +71,8 @@ def get_build_paths(source_file, suffix=None, scope=None):
     else:
         file_base = base_name
     
-    # Ensure build directory exists
-    if build_dir and not os.path.exists(build_dir):
-        os.makedirs(build_dir, exist_ok=True)
-    
-    # Calculate output file paths
-    lib_ext = get_shared_lib_extension()
-    if build_dir:
-        ir_file = os.path.join(build_dir, file_base + '.ll')
-        obj_file = os.path.join(build_dir, file_base + '.o')
-        so_file = os.path.join(build_dir, file_base + lib_ext)
-    else:
-        # Fallback to build/ root
-        ir_file = os.path.join('build', file_base + '.ll')
-        obj_file = os.path.join('build', file_base + '.o')
-        so_file = os.path.join('build', file_base + lib_ext)
-        if not os.path.exists('build'):
-            os.makedirs('build', exist_ok=True)
-    
+    os.makedirs(build_dir, exist_ok=True)
+    ir_file = os.path.join(build_dir, file_base + '.ll')
+    obj_file = os.path.join(build_dir, file_base + '.o')
+    so_file = os.path.join(build_dir, file_base + get_shared_lib_extension())
     return build_dir, ir_file, obj_file, so_file

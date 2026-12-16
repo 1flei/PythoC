@@ -5,6 +5,7 @@ Provides unified linker functionality for both executables and shared libraries.
 Supports multiple linkers including gcc, clang, and zig for cross-platform compatibility.
 """
 
+from ..config import config
 import ctypes
 import hashlib
 import os
@@ -1229,7 +1230,7 @@ def ensure_link_objects_loaded() -> Optional[str]:
             '\n'.join(sorted(new_objects)).encode('utf-8')
         ).hexdigest()[:16]
         bundle = os.path.join(
-            'build', 'cimport',
+            config.build_dir, 'cimport',
             f'_link_objects_{digest}{get_shared_lib_extension()}',
         )
         link_files(new_objects, bundle, shared=True, link_objects=[])

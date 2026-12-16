@@ -25,9 +25,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple, Any
 from ..logger import logger
+from ..utils.path_utils import build_directory
 
 # Version for .deps file format
-DEPS_VERSION = 25  # Native vector aggregates have new ABI carriers.
+DEPS_VERSION = 26  # Registration identities are session-local.
 
 
 # Memo for _type_source_file: id(type) -> (type, source_file).  The strong
@@ -48,7 +49,7 @@ def _type_source_file(pc_type: Any) -> Optional[str]:
         src = inspect.getsourcefile(pc_type) or inspect.getfile(pc_type)
     except (TypeError, OSError):
         src = None
-    result = os.path.abspath(src) if src else None
+    result = os.path.realpath(src) if src else None
     if len(_type_source_file_memo) >= _TYPE_SOURCE_FILE_MEMO_LIMIT:
         _type_source_file_memo.clear()
     _type_source_file_memo[key] = (pc_type, result)
@@ -212,7 +213,6 @@ class GroupDeps:
     # Used to detect stale cache entries when source_file stays the same but
     # the generated AST changes (common in meta-generated code).
     ast_content_hash: Optional[str] = None
-    registration_identities: List[str] = field(default_factory=list)
 
     # Whether this object was built with debug info enabled.  Changing the
     # flag must invalidate the cached object.
@@ -257,9 +257,6 @@ class GroupDeps:
 
         if self.compiled_symbols:
             result['compiled_symbols'] = sorted(self.compiled_symbols)
-
-        if self.registration_identities:
-            result['registration_identities'] = sorted(self.registration_identities)
 
         if self.ast_content_hash:
             result['ast_content_hash'] = self.ast_content_hash
@@ -334,7 +331,6 @@ class GroupDeps:
             link_libraries=d.get('link_libraries', []),
             compiled_symbols=compiled_symbols,
             ast_content_hash=ast_content_hash,
-            registration_identities=d.get('registration_identities', []),
             debug_info=debug_info,
             target_cpu=target_cpu,
             target_features=target_features,
@@ -376,6 +372,10 @@ class GroupDeps:
         return {dep.target_group.to_tuple() for dep in self.group_dependencies}
 
 
+def _file_stamp(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 class DependencyTracker:
     """
     Group-Level Dependency Tracking System.
@@ -390,6 +390,9 @@ class DependencyTracker:
         
         # Loaded deps from files: group_key -> GroupDeps
         self._loaded_deps: Dict[Tuple, GroupDeps] = {}
+        # Object validation, dependency replay and linking can all request
+        # the same large JSON document. Only reuse an unchanged disk snapshot.
+        self._snapshots = {}
 
         # Build tasks can record/load deps concurrently when object workers > 1.
         self._lock = threading.RLock()
@@ -477,7 +480,7 @@ class DependencyTracker:
 
     def get_deps_file_path(self, obj_file: str) -> str:
         """Get .deps file path corresponding to an .o file."""
-        return obj_file.replace('.o', '.deps')
+        return os.path.splitext(obj_file)[0] + '.deps'
     
     def save_deps(self, group_key: Tuple, obj_file: str):
         """
@@ -494,6 +497,7 @@ class DependencyTracker:
             deps = self._group_deps[group_key]
             deps_file = self.get_deps_file_path(obj_file)
             
+            self._snapshots.pop(os.path.abspath(deps_file), None)
             try:
                 with open(deps_file, 'w') as f:
                     json.dump(deps.to_dict(), f, indent=2)
@@ -511,14 +515,19 @@ class DependencyTracker:
         Returns:
             GroupDeps or None if not found/invalid
         """
-        deps_file = self.get_deps_file_path(obj_file)
-        
-        if not os.path.exists(deps_file):
-            return None
-        
+        deps_file = os.path.abspath(self.get_deps_file_path(obj_file))
         try:
+            stamp = _file_stamp(os.stat(deps_file))
+            with self._lock:
+                cached = self._snapshots.get(deps_file)
+                if cached is not None and cached[0] == stamp:
+                    return cached[1]
+
             with open(deps_file, 'r') as f:
+                stamp = _file_stamp(os.fstat(f.fileno()))
                 data = json.load(f)
+                if _file_stamp(os.fstat(f.fileno())) != stamp:
+                    return None
 
             if data.get('version') != DEPS_VERSION:
                 logger.debug(
@@ -529,8 +538,8 @@ class DependencyTracker:
             
             deps = GroupDeps.from_dict(data)
             
-            # Cache loaded deps
             with self._lock:
+                self._snapshots[deps_file] = (stamp, deps)
                 if deps.group_key:
                     self._loaded_deps[deps.group_key.to_tuple()] = deps
             
@@ -577,14 +586,7 @@ class DependencyTracker:
         if not source_file:
             return None
 
-        cwd = os.getcwd()
-        if source_file.startswith(cwd + os.sep) or source_file.startswith(cwd + '/'):
-            rel_path = os.path.relpath(source_file, cwd)
-        else:
-            base_name = os.path.splitext(os.path.basename(source_file))[0]
-            rel_path = f"external/{base_name}.py"
-
-        build_dir = os.path.join('build', os.path.dirname(rel_path))
+        build_dir = build_directory(source_file)
         base_name = os.path.splitext(os.path.basename(source_file))[0]
         file_suffix = gk.get_file_suffix()
         file_base = f"{base_name}.{file_suffix}" if file_suffix else base_name
@@ -623,13 +625,17 @@ class DependencyTracker:
         """Clear in-memory deps for a group (for recompilation)."""
         if group_key in self._group_deps:
             del self._group_deps[group_key]
-        if group_key in self._loaded_deps:
-            del self._loaded_deps[group_key]
+        with self._lock:
+            self._loaded_deps.pop(group_key, None)
+            for path, (_, snapshot) in list(self._snapshots.items()):
+                if snapshot.group_key and snapshot.group_key.to_tuple() == group_key:
+                    del self._snapshots[path]
     
     def clear_all(self):
         """Clear all in-memory state."""
         self._group_deps.clear()
         self._loaded_deps.clear()
+        self._snapshots.clear()
 
 
 

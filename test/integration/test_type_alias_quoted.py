@@ -12,8 +12,8 @@ A quoted name in type position (``ptr["A"]``) resolves in three layers:
    materialization -- or materialized as an opaque incomplete type behind
    a pointer, which C explicitly allows.
 
-Note: @compile wrappers are defined at module level because pythoc requires
-all @compile definitions to precede the first native call from this module.
+Define the shared wrappers before the first native call. Each invalid
+declaration gets a private session so it cannot fail another test's flush.
 """
 
 import os
@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 from pythoc import i8, i32, i64, ptr, array, compile, void, func
 from pythoc.logger import set_raise_on_error
+from pythoc.session import CompileSession
 
 # Test mode: compile errors raise exceptions instead of sys.exit(1).
 set_raise_on_error(True)
@@ -358,27 +359,6 @@ def call_lib_lazy_alias() -> i32:
 
 
 # ============================================================
-# Error cases (each in its own suffix group so a failing compile does
-# not poison this module's default object file)
-# ============================================================
-
-@compile(suffix="bad_array_missing")
-def bad_array_missing() -> i32:
-    arr: array["AliasTestTotallyMissing", 2]
-    return i32(0)
-
-
-AliasTestNotAType = 42
-
-
-@compile(suffix="bad_nontype_deref")
-def bad_nontype_deref() -> i32:
-    x: i32 = 1
-    p: ptr["AliasTestNotAType"] = ptr["AliasTestNotAType"](ptr[void](ptr(x)))
-    return p[0]
-
-
-# ============================================================
 # Test cases
 # ============================================================
 
@@ -446,18 +426,30 @@ class TestCrossTU(unittest.TestCase):
         self.assertEqual(call_lib_lazy_alias(), 42)
 
 
+AliasTestNotAType = 42
+
+
 class TestAliasErrors(unittest.TestCase):
     def test_missing_array_element_type(self):
-        with self.assertRaises(Exception) as ctx:
-            bad_array_missing()
-        self.assertIn("AliasTestTotallyMissing", str(ctx.exception))
+        with CompileSession():
+            @compile(suffix="bad_array_missing")
+            def bad_array_missing() -> i32:
+                arr: array["AliasTestTotallyMissing", 2]
+                return i32(0)
+
+            with self.assertRaisesRegex(NameError, "AliasTestTotallyMissing"):
+                bad_array_missing()
 
     def test_nontype_binding_not_adopted(self):
-        # A quoted name bound to a non-type is not adopted as an alias;
-        # the pointer stays incomplete and dereferencing it is an error.
-        with self.assertRaises(Exception) as ctx:
-            bad_nontype_deref()
-        self.assertIn("AliasTestNotAType", str(ctx.exception))
+        with CompileSession():
+            @compile(suffix="bad_nontype_deref")
+            def bad_nontype_deref() -> i32:
+                x: i32 = 1
+                p: ptr["AliasTestNotAType"] = ptr["AliasTestNotAType"](ptr[void](ptr(x)))
+                return p[0]
+
+            with self.assertRaisesRegex(TypeError, "AliasTestNotAType"):
+                bad_nontype_deref()
 
 
 if __name__ == "__main__":

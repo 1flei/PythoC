@@ -148,12 +148,10 @@ def fingerprint_function_content(
     return FunctionContentFingerprint(digest, captured_entries)
 
 
-def function_registration_identity(info, fn_ast, user_globals, content):
-    """Lossless admission identity for one compiled symbol and its type inputs."""
-    import json
-    from ..type_descriptor import specialization_key
+def function_registration_identity(info, fn_ast, user_globals, content, labels):
+    """Compare registrations within a session. Disk specialization belongs to suffix."""
+    from ..type_descriptor import RegistrationTypeCache, specialization_key
     from ..builtin_entities.base import _is_type_like
-    from ..type_id import get_type_id
     from ..type_resolver import report_type_errors
 
     def has_type(key):
@@ -166,25 +164,41 @@ def function_registration_identity(info, fn_ast, user_globals, content):
     for node in ast.walk(fn_ast):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             name_nodes.setdefault(node.id, node)
+    # Read each type at its use site. The cache only lives for this registration.
+    types = RegistrationTypeCache()
+    nodes = info.annotation_nodes()
+    source = info.diagnostic_source
+    with report_type_errors(fn_ast, source=source):
+        signature = info.callable_pc_type
+    for name, hint in zip(info.param_names, signature.param_types):
+        with report_type_errors(nodes.get(name, fn_ast), source=source):
+            types.intern(hint)
+    with report_type_errors(nodes.get('return', fn_ast), source=source):
+        types.intern(signature.return_type)
+
     projections = {}
     for name in sorted(name_nodes):
         value = user_globals.get(name, _MISSING)
-        if (type(value) not in (tuple, list, dict)
-                and not _is_type_like(value)):
+        if _is_type_like(value):
+            with report_type_errors(name_nodes[name], source=source):
+                inputs[name] = types.reference(value)
+            continue
+        if type(value) not in (tuple, list, dict):
             continue
         address = id(value)
         if address not in projections:
-            with report_type_errors(name_nodes[name], source=info.diagnostic_source):
+            with report_type_errors(name_nodes[name], source=source):
                 projections[address] = specialization_key(value)
         key = projections[address]
         if has_type(key):
             inputs[name] = key
-    with report_type_errors(fn_ast, source=info.diagnostic_source):
-        signature = get_type_id(info.callable_pc_type)
-    identity = (signature, ast.dump(fn_ast),
-                tuple(sorted(inputs.items())), content.captured,
-                info.linkage, info.visibility, tuple(sorted(info.fn_attrs)))
-    return json.dumps(identity, ensure_ascii=False, separators=(',', ':'))
+    with report_type_errors(fn_ast, source=source):
+        key = types.key(signature)
+    # Only intern immutable labels. Project each graph anew so that mutations
+    # and different edge orders are still visible to the registration check.
+    graph = tuple((labels.setdefault(label, label), edges) for label, edges in key[1])
+    return (('graph', graph), ast.dump(fn_ast), tuple(sorted(inputs.items())),
+            content.captured, info.linkage, info.visibility, tuple(sorted(info.fn_attrs)))
 
 
 def function_content_hash(fn_ast, user_globals: Optional[Dict[str, Any]] = None):
@@ -286,6 +300,6 @@ class BuildCache:
             obj_file: Path to .o file
         """
         if obj_file:
-            ir_file = obj_file.replace('.o', '.ll')
-            deps_file = obj_file.replace('.o', '.deps')
+            ir_file = os.path.splitext(obj_file)[0] + '.ll'
+            deps_file = os.path.splitext(obj_file)[0] + '.deps'
             BuildCache._delete_files(obj_file, ir_file, deps_file)

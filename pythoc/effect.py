@@ -62,6 +62,10 @@ class _EffectScope(Mapping[str, Any]):
 _EMPTY_SCOPE = _EffectScope()
 # (Effect, import suffix, owning CompileSession). A context never replaces
 # the process import function; this request is local to its execution context.
+# Distinguish module initialization during a versioned specialization from
+# nested functions constructed by its own lowering code.
+_lowering_specialization = ContextVar('pythoc_lowering_specialization', default=None)
+_importing_for = ContextVar('pythoc_importing_for', default=None)
 _active_import_context = ContextVar('pythoc_effect_import_context', default=None)
 _context_tokens = ContextVar('pythoc_effect_context_tokens', default=())
 
@@ -1370,11 +1374,17 @@ def _make_import_hook(delegate):
         """Delegate ordinary imports and bind only this from-import's exports."""
         active = _active_import_context.get()
         request = None
-        if active is None:
-            module = delegate(name, globals, locals, fromlist, level)
-        else:
-            with _import_request_scope(active, globals) as request:
+        owner = _lowering_specialization.get()
+        token = _importing_for.set(owner) if owner is not None else None
+        try:
+            if active is None:
                 module = delegate(name, globals, locals, fromlist, level)
+            else:
+                with _import_request_scope(active, globals) as request:
+                    module = delegate(name, globals, locals, fromlist, level)
+        finally:
+            if token is not None:
+                _importing_for.reset(token)
         if request is not None:
             # Module initialization can register defaults and pinned effects.
             # Resolve them against the restored caller scope before freezing

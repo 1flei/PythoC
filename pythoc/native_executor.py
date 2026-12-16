@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Set
 from llvmlite import ir
 
 from .utils.link_utils import get_shared_lib_extension
+from .utils.path_utils import build_directory
 from .build.cache import BuildCache
 from .build.deps import get_dependency_tracker
 from .logger import logger
@@ -306,17 +307,7 @@ class MultiSOExecutor:
         if not source_file:
             return None
         
-        cwd = os.getcwd()
-        
-        # Calculate relative path for build directory
-        if source_file.startswith(cwd + os.sep) or source_file.startswith(cwd + '/'):
-            rel_path = os.path.relpath(source_file, cwd)
-        else:
-            # For files outside cwd, use a safe relative path based on filename
-            base_name = os.path.splitext(os.path.basename(source_file))[0]
-            rel_path = f"external/{base_name}.py"
-        
-        build_dir = os.path.join('build', os.path.dirname(rel_path))
+        build_dir = build_directory(source_file)
         base_name = os.path.splitext(os.path.basename(source_file))[0]
         
         # Get file suffix from group_key (e.g., "scope.compile_suffix.effect_suffix")
@@ -721,16 +712,8 @@ class MultiSOExecutor:
         """Check if a library for the given source file is already loaded"""
         # Check if any loaded library corresponds to this source file
         # Build the expected shared library path from source file
-        cwd = os.getcwd()
-        if source_file.startswith(cwd + os.sep) or source_file.startswith(cwd + '/'):
-            rel_path = os.path.relpath(source_file, cwd)
-        else:
-            # For files outside cwd, use a safe relative path
-            base_name = os.path.splitext(os.path.basename(source_file))[0]
-            rel_path = f"external/{base_name}"
-        lib_ext = get_shared_lib_extension()
-        so_file = os.path.join('build', os.path.dirname(rel_path), 
-                              os.path.splitext(os.path.basename(source_file))[0] + lib_ext)
+        base = os.path.splitext(os.path.basename(source_file))[0]
+        so_file = os.path.join(build_directory(source_file), base + get_shared_lib_extension())
         return so_file in self.loaded_libs
     
     def execute_function(self, wrapper) -> Callable:

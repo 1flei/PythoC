@@ -1,4 +1,4 @@
-"""Changing a captured type must invalidate an otherwise identical cache slot."""
+"""Select a cache slot explicitly for each compile-time type."""
 
 import sys
 
@@ -8,7 +8,7 @@ from pythoc import compile, i32, i64, sizeof
 Selected = i32 if sys.argv[1] == '32' else i64
 
 
-@compile(suffix='same_cache_slot')
+@compile(suffix=Selected)
 def read_size() -> i32:
     return sizeof(Selected)
 
