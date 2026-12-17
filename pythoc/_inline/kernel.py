@@ -496,7 +496,9 @@ def expand_inline(request):
 
     # --- Set exit label BEFORE body transform so goto_end nodes see it ---
     exit_label = None
-    if isinstance(request.exit_rule, ReturnExitRule):
+    # A spliced producer exits before the consumer's else. Its targets
+    # stay in the caller, while each yield owns a separate consumer scope.
+    if request.exit_rule.scoped:
         exit_label = names.fresh("_inline_exit_{}".format(inline_id))
         request.exit_rule.exit_label = exit_label
 
@@ -573,9 +575,7 @@ def expand_inline(request):
             request.caller_context.available_vars, request.exit_rule.rebinding_names))
 
     if exit_label is not None:
-        label = _intrinsic_call('label', ast.Constant(value=exit_label))
-        body_stmts = [ast.With(items=[ast.withitem(context_expr=label, optional_vars=None)],
-                               body=body_stmts)]
+        body_stmts = request.exit_rule.scoped_body(ast.Constant(exit_label), body_stmts)
     result_stmts = bindings + decl_stmts + body_stmts
 
     # --- Fix locations from call site ---

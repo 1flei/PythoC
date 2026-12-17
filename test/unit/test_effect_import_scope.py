@@ -1,5 +1,6 @@
 """Effect import binding and execution-context isolation regressions."""
 
+import ast
 import asyncio
 import builtins
 import importlib
@@ -90,6 +91,36 @@ class TestEffectImportScope(unittest.TestCase):
             from _pc_effect_scope_fixture import function as again
         self.assertIs(outer, again)
         self.assertEqual((outer(), inner()), (11, 22))
+
+    def test_type_method_planning_preserves_type_and_pinned_members(self):
+        from pythoc.decorators.class_methods import wrap_class_method_as_python_value
+        from pythoc.decorators.compile import (
+            _iter_global_compiled_wrappers, _rewrite_globals_to_effect_specializations,
+        )
+
+        class Record:
+            _field_types = {}
+            read = make_callable()
+            pinned = make_callable(33, 'pinned')
+
+        original = Record.read
+        specialized = make_callable(11, 'arena')
+        original._binding.effect_specialized_cache['arena'] = specialized
+        caller = make_callable(0, 'arena')
+        binding = caller._binding
+        syntax = ast.parse('Record.read(), Record.pinned()')
+        caller._func_info = SimpleNamespace(ast_node=syntax)
+        binding.compilation_globals['Record'] = Record
+        self.assertCountEqual(list(_iter_global_compiled_wrappers([caller])),
+                              [original, Record.pinned])
+        _rewrite_globals_to_effect_specializations([caller], 'arena')
+        self.assertIs(binding.compilation_globals['Record'], Record)
+        self.assertIs(Record.read, original)
+        read, pinned = syntax.body[0].value.elts
+        self.assertIs(wrap_class_method_as_python_value(
+            original, read.func).get_python_value(), specialized)
+        self.assertIs(wrap_class_method_as_python_value(
+            Record.pinned, pinned.func).get_python_value(), Record.pinned)
 
     def test_existing_specialization_is_not_rebound(self):
         self.module.function = make_callable(33, 'pinned')

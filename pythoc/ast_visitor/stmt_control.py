@@ -162,14 +162,6 @@ class ControlFlowMixin:
         else:
             ctx_expr = self.visit_expression(context)
 
-        from ..scope_manager import _ScopedBindings
-        if ctx_expr.is_python_value():
-            binding_scope = ctx_expr.get_python_value()
-            if isinstance(binding_scope, _ScopedBindings):
-                with self.scope_manager.scoped_bindings(binding_scope.names):
-                    self._visit_stmt_list(node.body, add_to_cfg=True)
-                return
-
         # Check if this is a scoped label
         label_name = self._scoped_label_name(ctx_expr)
         if label_name is not None:
@@ -229,6 +221,7 @@ class ControlFlowMixin:
         # Use ScopeManager for the label body
         with self.scope_manager.scope(ScopeType.LABEL, self._get_cf_builder(),
                                        label_ctx=ctx, node=node) as scope:
+            scope.outer_bindings = getattr(node, '_outer_bindings', ())
             try:
                 # Visit body statements (don't add to CFG, label body is special)
                 self._visit_stmt_list(node.body, add_to_cfg=False)

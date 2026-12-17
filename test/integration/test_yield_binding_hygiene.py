@@ -166,6 +166,21 @@ def reused_loop_target() -> i32:
     return total
 
 
+@compile
+def inferred_values():
+    yield 1, i32(40)
+    yield 2, i32(41)
+
+
+@compile
+def inferred_target_after_loop(stop: i32) -> i32:
+    _ = 7
+    for _, item in inferred_values():
+        if stop:
+            break
+    return item + _
+
+
 class YieldBindingHygieneTest(DeferredTestCase):
     @classmethod
     def setUpClass(cls):
@@ -195,6 +210,10 @@ class YieldBindingHygieneTest(DeferredTestCase):
 
     def test_closure_pattern_binding_does_not_replace_consumer_binding(self):
         self.assertEqual(closure_pattern_consumer(41), 4107)
+
+    def test_inferred_named_target_survives_cleanup_but_underscore_is_local(self):
+        self.assertEqual(inferred_target_after_loop(1), 47)
+        self.assertEqual(inferred_target_after_loop(0), 48)
 
     def test_consumer_loop_target_can_be_reused(self):
         self.assertEqual(reused_loop_target(), 14)

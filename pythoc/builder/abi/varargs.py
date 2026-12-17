@@ -494,7 +494,7 @@ def get_va_arg_lowering(triple: str | None = None) -> VAArgLowering:
     Returns:
         A VAArgLowering instance.
     """
-    from . import _abi_target_triple, _uses_aapcs32, get_target_abi
+    from . import _abi_target_triple, _is_darwin, _uses_aapcs32, get_target_abi
 
     triple = _abi_target_triple(triple)
     get_target_abi(triple)
@@ -512,7 +512,7 @@ def get_va_arg_lowering(triple: str | None = None) -> VAArgLowering:
         return VoidPtrVAArgLowering()
 
     if arch in ('aarch64', 'arm64'):
-        if 'apple' in triple_lower or 'darwin' in triple_lower:
+        if _is_darwin(triple_lower):
             return AArch64DarwinVAArgLowering()
         return AArch64AAPCSVAArgLowering()
 

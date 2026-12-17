@@ -83,26 +83,10 @@ def _yield_value(typed, annotation, value):
 
 
 @_compiler_quote
-def _yield_exit_template(has_label, no_label, has_value,
-                         label_name, target, value, loop_body):
-    # Unified yield-exit template.
-    # has_label/no_label/has_value are const(True/False).
-    # _fold_const_if ensures only the live branch survives.
-    if has_label:
-        with __pc_intrinsics.label(label_name):  # noqa: F821
-            if has_value:
-                target = value
-            loop_body
-    if no_label:
-        if has_value:
-            target = value
-        loop_body
-
-
-@_compiler_quote
-def _yield_binding_scope(bindings, body):
-    with bindings:
-        body
+def _yield_exit_template(has_value, target, value, loop_body):
+    if has_value:
+        target = value
+    loop_body
 
 
 @_compiler_quote
@@ -157,6 +141,16 @@ class ExitPointRule(ABC):
     - yield: yield -> loop_var assignment + loop_body
     - macro: return -> direct AST substitution
     """
+
+    scoped = False
+    outer_bindings = ()
+
+    def scoped_body(self, label, body):
+        """Keep the original statements and attach their cleanup scope."""
+        block = _empty_label_block(label).stmt
+        block.body = body
+        block._outer_bindings = self.outer_bindings
+        return [block]
 
     @abstractmethod
     def transform_exit(
@@ -217,6 +211,8 @@ class ReturnExitRule(ExitPointRule):
     - Defers are properly executed on exit
     - No unstructured jumps
     """
+
+    scoped = True
 
     def __init__(self, result_var: Optional[str] = None, exit_label: Optional[str] = None):
         """
@@ -297,7 +293,6 @@ class YieldExitRule(ExitPointRule):
         loop_body: List[ast.stmt],
         return_type_annotation: Optional[ast.expr] = None,
         after_else_label: Optional[str] = None,
-        gen_done_label: Optional[str] = None,
         *, state_machine: bool = False,
     ):
         """
@@ -306,9 +301,6 @@ class YieldExitRule(ExitPointRule):
             loop_body: Statements in the for loop body
             return_type_annotation: Return type annotation from function (optional)
             after_else_label: Label name for after-else (if loop body has break)
-            gen_done_label: Label name marking generator exhaustion (placed at
-                the end of the spliced body, before the consumer's else); a
-                ``return`` in the generator body jumps here.
         """
         self.loop_var = loop_var
         self.loop_bindings = tuple(iter_unpack_leaves(self.loop_var))
@@ -320,22 +312,18 @@ class YieldExitRule(ExitPointRule):
         self.loop_body = loop_body
         self.return_type_annotation = return_type_annotation
         self.after_else_label = after_else_label
-        self.gen_done_label = gen_done_label
+        self.scoped = not state_machine
+        self.exit_label = None
         self.names = ExpansionNames()
         self.names.reserve_ast(loop_var, *loop_body)
 
-        # Check if loop body has break or continue
-        self._body_has_break_or_continue = _has_break_or_continue(loop_body)
-        # A suspended consumer uses declared state fields for its readable slots.
-        self.rebinding_names = () if state_machine else self._find_rebindings()
-
-    def _find_rebindings(self):
-        rebindings = dict.fromkeys(iter_rebinding_names(self.loop_var))
-        for node in ast.walk(ast.Module(body=self.loop_body, type_ignores=[])):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    rebindings.update(dict.fromkeys(iter_rebinding_names(target)))
-        return tuple(rebindings)
+        # Named targets belong to the surrounding code. An underscore
+        # creates a fresh binding in each consumer, except in suspended code.
+        self.rebinding_names = () if state_machine else tuple(iter_rebinding_names(loop_var))
+        if return_type_annotation is None:
+            self.outer_bindings = tuple(
+                target.id for _, target in self.loop_bindings
+                if target.id not in self.rebinding_names)
 
     def get_exit_node_types(self) -> Tuple[type, ...]:
         # Yield expressions, plus Return: a return in the generator body ends
@@ -348,16 +336,7 @@ class YieldExitRule(ExitPointRule):
         exit_node: ast.stmt,
         context: 'InlineContext'
     ) -> List[ast.stmt]:
-        """
-        yield expr → single template call with const guards.
-        return [expr] → (evaluate expr for side effects, then) jump to the
-        generator-done label: a return in the generator body exhausts the
-        iterator, which is normal loop completion (the consumer's else runs).
-
-        All branching (tuple/simple target, with/without label, with/without
-        type conversion) is handled by the unified ``_yield_exit_template``;
-        ``_fold_const_if`` eliminates dead branches at instantiation time.
-        """
+        """A return exhausts the producer. A yield runs one consumer scope."""
         from ..utils.id_generator import get_next_id
 
         # return [expr] in the generator body -> exhaust the iterator.
@@ -370,7 +349,7 @@ class YieldExitRule(ExitPointRule):
                 copy_ast_location(value_expr, exit_node)
                 ast.fix_missing_locations(value_expr)
                 stmts.append(value_expr)
-            goto = _goto_begin(ast.Constant(value=self.gen_done_label)).stmt
+            goto = _goto_end(ast.Constant(value=self.exit_label)).stmt
             copy_ast_location(goto, exit_node)
             copy_ast_location(goto.value, exit_node)
             goto.value._pc_producer_return = True
@@ -389,9 +368,8 @@ class YieldExitRule(ExitPointRule):
         has_value = bool(yield_val)
         yield_label = (
             self.names.fresh(f"_yield_{get_next_id()}")
-            if self._body_has_break_or_continue else None
+            if self.scoped else None
         )
-        has_label = yield_label is not None
 
         # Prepare value (apply type conversion if needed, before template)
         if has_value:
@@ -404,7 +382,7 @@ class YieldExitRule(ExitPointRule):
 
         # Prepare loop body (transform break/continue if needed)
         loop_body = copy_loop_body(self.loop_body, self.names)
-        if self._body_has_break_or_continue and self.after_else_label:
+        if self.after_else_label:
             loop_body = [
                 _transform_break_continue_scoped(stmt, self.after_else_label, yield_label)
                 for stmt in loop_body
@@ -416,20 +394,9 @@ class YieldExitRule(ExitPointRule):
                                  annotation if annotation is not None else ast.Constant(None),
                                  value).expr
 
-        # Single template call
-        result = _yield_exit_template(
-            meta_const(has_label), meta_const(not has_label),
-            meta_const(has_value),
-            _yield_label_operand(yield_label or "_unused", definition=True),
-            target, value, loop_body,
-        ).stmts
-
-        if self.rebinding_names and not has_label:
-            from ..scope_manager import _ScopedBindings
-            from .definition_bindings import symbol_expression
-            bindings = symbol_expression('_yield_bindings', _ScopedBindings(self.rebinding_names))
-            result = _yield_binding_scope(bindings, result).stmts
-
+        result = _yield_exit_template(meta_const(has_value), target, value, loop_body).stmts
+        if self.scoped:
+            result = self.scoped_body(_yield_label_operand(yield_label, definition=True), result)
         for stmt in result:
             copy_ast_location(stmt, exit_node)
             ast.fix_missing_locations(stmt)
@@ -512,19 +479,6 @@ def _has_break_or_continue(body: List[ast.stmt]) -> bool:
                     return True
         # Do NOT recurse into For/While - break/continue inside nested loop
         # doesn't affect the outer loop
-    return False
-
-
-def _contains_return(body: List[ast.stmt]) -> bool:
-    """Whether a body contains any ``return`` at any nesting depth.
-
-    Used for generator bodies: a return at any depth (including inside
-    nested loops) exhausts the iterator, so the generator-done label must
-    exist.  ast.walk covers every nested statement list uniformly.
-    """
-    for node in ast.walk(ast.Module(body=body, type_ignores=[])):
-        if isinstance(node, ast.Return):
-            return True
     return False
 
 

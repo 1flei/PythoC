@@ -106,76 +106,6 @@ def _make_yield_placeholder(func, func_ast, callee_globals, effect_suffix=None):
     return placeholder_wrapper
 
 
-def _specialize_compiled_value(value, suffix, effect_overrides):
-    if not callable(value) or not getattr(value, '_is_compiled', False):
-        return value
-    from ..effect import resolve_effect_wrapper
-    specialized = resolve_effect_wrapper(
-        value, suffix=suffix, effect_overrides=effect_overrides,
-    )
-    return specialized
-
-
-def _copy_namespace_with_specialized_values(value, suffix, effect_overrides):
-    value_dict = getattr(value, '__dict__', None)
-    if value_dict is None or not hasattr(value_dict, 'items'):
-        return value
-    if isinstance(value, type) and (
-        hasattr(value, 'get_llvm_type')
-        or hasattr(value, '_field_types')
-        or hasattr(value, '_enum_info')
-    ):
-        return value
-
-    replacements = {}
-    for attr_name in value_dict:
-        if attr_name.startswith('__'):
-            continue
-        try:
-            attr_value = getattr(value, attr_name)
-        except Exception:
-            continue
-        specialized = _specialize_compiled_value(attr_value, suffix, effect_overrides)
-        if specialized is not attr_value:
-            replacements[attr_name] = specialized
-
-    if not replacements:
-        return value
-
-    from types import ModuleType, SimpleNamespace
-    if isinstance(value, ModuleType):
-        return value
-    if isinstance(value, type):
-        attrs = {}
-        for attr_name in value_dict:
-            if attr_name.startswith('__'):
-                continue
-            try:
-                attrs[attr_name] = getattr(value, attr_name)
-            except Exception:
-                pass
-        attrs.update(replacements)
-        return SimpleNamespace(**attrs)
-
-    import copy
-    try:
-        cloned = copy.copy(value)
-        for attr_name, specialized in replacements.items():
-            setattr(cloned, attr_name, specialized)
-        return cloned
-    except Exception:
-        attrs = {}
-        for attr_name in value_dict:
-            if attr_name.startswith('__'):
-                continue
-            try:
-                attrs[attr_name] = getattr(value, attr_name)
-            except Exception:
-                pass
-        attrs.update(replacements)
-        return SimpleNamespace(**attrs)
-
-
 def specialize_yield_wrapper(placeholder, suffix, effect_overrides):
     """Create an effect-specialized yield placeholder for import-time use."""
     if not suffix or not effect_overrides:
@@ -187,20 +117,20 @@ def specialize_yield_wrapper(placeholder, suffix, effect_overrides):
     if suffix in cache:
         return cache[suffix]
 
-    globals_dict = dict(getattr(placeholder, '_yield_callee_globals', {}) or {})
-    for name, value in list(globals_dict.items()):
-        specialized = _specialize_compiled_value(value, suffix, effect_overrides)
-        if specialized is value:
-            specialized = _copy_namespace_with_specialized_values(
-                value, suffix, effect_overrides,
-            )
-        globals_dict[name] = specialized
+    from ..decorators.compile import _bind_effect_globals
+    from ..effect import resolve_effect_wrapper
 
-    func = getattr(placeholder, '_yield_func_obj')
-    func_ast = getattr(placeholder, '_yield_source_ast', placeholder._original_ast)
+    def resolve(value):
+        if callable(value) and getattr(value, '_is_compiled', False):
+            return resolve_effect_wrapper(
+                value, suffix=suffix, effect_overrides=effect_overrides)
+        return None
+
     specialized_placeholder = _make_yield_placeholder(
-        func, func_ast, globals_dict, effect_suffix=suffix,
-    )
+        placeholder._yield_func_obj, placeholder._yield_source_ast,
+        placeholder._yield_callee_globals, effect_suffix=suffix)
+    _bind_effect_globals(specialized_placeholder._original_ast,
+                         specialized_placeholder._yield_callee_globals, resolve, {})
     cache[suffix] = specialized_placeholder
     return specialized_placeholder
 

@@ -2,22 +2,20 @@
 
 from llvmlite import ir
 
-from .base import ABIInfo, CoercedType, PassingKind
+from .base import ABIInfo, CoercedType, IntegerExtension, PassingKind
 from ...llvm_extensions import format_for_type
 
 
 class AArch64ABI(ABIInfo):
-    def __init__(self, *, use_adjusted_argument_alignment=False, triple=None):
-        super().__init__(triple=triple)
+    def __init__(self, *, use_adjusted_argument_alignment=False,
+                 integer_extension=IntegerExtension.NONE, triple=None):
+        super().__init__(triple=triple, integer_extension=integer_extension)
         self._use_adjusted_argument_alignment = use_adjusted_argument_alignment
 
     def uses_byval_for_indirect_args(self) -> bool:
         return False
 
-    def _classify(self, pc_type, llvm_type, module_context, *, is_return):
-        if not self.is_aggregate_type(llvm_type):
-            return CoercedType(PassingKind.DIRECT, original_type=llvm_type,
-                               is_return=is_return)
+    def _classify_aggregate(self, pc_type, llvm_type, module_context, *, is_return):
         size = self.get_type_size(llvm_type)
         if size == 0:
             return CoercedType(PassingKind.DIRECT, ir.VoidType() if is_return else None,

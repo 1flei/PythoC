@@ -11,13 +11,17 @@ return values, otherwise the generated code will be ABI-incompatible with C.
 """
 
 from .x86_64 import X86_64ABI
-from .base import ABIInfo, CoercedType
+from .base import ABIInfo, CoercedType, IntegerExtension
 from .varargs import VAArgLowering, get_va_arg_lowering
 
 __all__ = [
     'ABIInfo', 'CoercedType', 'X86_64ABI',
     'get_target_abi', 'VAArgLowering', 'get_va_arg_lowering',
 ]
+
+
+def _is_darwin(triple_lower: str) -> bool:
+    return 'apple' in triple_lower or 'darwin' in triple_lower
 
 
 def _uses_aapcs32(triple: str) -> bool:
@@ -58,6 +62,7 @@ def get_target_abi(triple: str | None = None) -> ABIInfo:
         max_reg_size = 8 if is_windows else 16
         return X86_64ABI(
             max_register_size=max_reg_size,
+            integer_extension=IntegerExtension.BOOL if is_windows else IntegerExtension.NARROW,
             use_byval_for_indirect_args=not is_windows,
             pow2_register_sizes=is_windows,
             int64_vectors_in_sse=not any(
@@ -67,8 +72,10 @@ def get_target_abi(triple: str | None = None) -> ABIInfo:
         )
     elif arch in ('aarch64', 'arm64'):
         from .aarch64 import AArch64ABI
+        darwin = _is_darwin(triple_lower)
         return AArch64ABI(
-            use_adjusted_argument_alignment=is_windows or 'apple' in triple_lower,
+            use_adjusted_argument_alignment=is_windows or darwin,
+            integer_extension=IntegerExtension.NARROW if darwin else IntegerExtension.NONE,
             triple=triple,
         )
     if _uses_aapcs32(triple):

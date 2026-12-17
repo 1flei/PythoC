@@ -242,43 +242,26 @@ def f():
         self.assertEqual(goto_expr.value.args[0].value, '_inline_exit_test')
     
     def test_yield_exit_transformation(self):
-        """
-        Transform yield with YieldExitRule:
-        yield i  -->  loop_var = i; loop_body
-        """
-        code = """
-def f():
-    yield i
-"""
-        body = self._parse_body(code)
-        rename_map = {}
-        
-        # Create loop body: x = x + 1
-        loop_body_code = "x = x + 1"
-        loop_body_tree = ast.parse(loop_body_code)
-        loop_body = loop_body_tree.body
-        
+        """Each consumer runs in its own scope even without break or continue."""
+        body = self._parse_body("def f():\n    yield i\n    yield j")
         rule = YieldExitRule(loop_var=ast.Name(id='loop_var', ctx=ast.Store()),
-                             loop_body=loop_body)
-        
-        transformer = InlineBodyTransformer(rule, rename_map)
-        new_body = transformer.transform(body)
-        
-        # Should have: loop_var = move(i); x = x + 1
-        self.assertGreaterEqual(len(new_body), 2)
-        
-        # First: loop_var = move(i)
-        assign = new_body[0]
-        self.assertEqual(assign.targets[0].id, 'loop_var')
-        # Value is now wrapped in move() for linear type support
-        self.assertIsInstance(assign.value, ast.Call)
-        self._assert_intrinsic_call(assign.value, 'move')
-        self.assertEqual(assign.value.args[0].id, 'i')
-        
-        # Second: x = x + 1 (from loop body)
-        loop_assign = new_body[1]
-        self.assertIsInstance(loop_assign, ast.Assign)
-    
+                             loop_body=ast.parse("x = x + 1").body)
+        scopes = InlineBodyTransformer(rule, {}).transform(body)
+
+        self.assertEqual(len(scopes), 2)
+        labels = set()
+        for scope, source in zip(scopes, ('i', 'j')):
+            self.assertIsInstance(scope, ast.With)
+            label = scope.items[0].context_expr
+            self._assert_intrinsic_call(label, 'label')
+            labels.add(label.args[0].value)
+            assign, consumer = scope.body
+            self.assertEqual(assign.targets[0].id, 'loop_var')
+            self._assert_intrinsic_call(assign.value, 'move')
+            self.assertEqual(assign.value.args[0].id, source)
+            self.assertEqual(consumer.targets[0].id, 'x')
+        self.assertEqual(len(labels), 2)
+
     def test_multiple_returns(self):
         """
         Transform multiple returns:

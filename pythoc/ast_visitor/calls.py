@@ -95,4 +95,5 @@ class CallsMixin:
         from ..literal_protocol import get_unpack_values
 
         struct_val = self.visit_rvalue_expression(struct_expr)
-        return get_unpack_values(self, struct_val, struct_expr)
+        fields = get_unpack_values(self, struct_val, struct_expr)
+        return [self.read_rvalue(field) for field in fields]

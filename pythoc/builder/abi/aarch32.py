@@ -2,12 +2,12 @@
 
 from llvmlite import ir
 
-from .base import ABIInfo, CoercedType, PassingKind
+from .base import ABIInfo, CoercedType, IntegerExtension, PassingKind
 
 
 class AArch32ABI(ABIInfo):
     def __init__(self, *, vfp_arguments=False, triple=None):
-        super().__init__(triple=triple)
+        super().__init__(triple=triple, integer_extension=IntegerExtension.NARROW)
         self._vfp_arguments = vfp_arguments
 
     def classify_signature(self, param_types, return_type, module_context, *, var_arg=False):
@@ -17,20 +17,10 @@ class AArch32ABI(ABIInfo):
                 param_types, return_type, module_context)
         return super().classify_signature(param_types, return_type, module_context)
 
-    def _classify(self, pc_type, llvm_type, module_context, *, is_return):
-        direct = CoercedType(PassingKind.DIRECT, original_type=llvm_type, is_return=is_return)
-        if not self.is_aggregate_type(llvm_type):
-            if isinstance(llvm_type, ir.IntType) and llvm_type.width < 32 and pc_type is not None:
-                from ...type_converter import get_base_type
-
-                signed = getattr(get_base_type(pc_type), '_is_signed', None)
-                if signed is not None:
-                    direct.extension = 'signext' if signed else 'zeroext'
-            return direct
-
+    def _classify_aggregate(self, pc_type, llvm_type, module_context, *, is_return):
         size = self.get_type_size(llvm_type)
         if size == 0:
-            return direct
+            return CoercedType(PassingKind.DIRECT, original_type=llvm_type, is_return=is_return)
         if self._vfp_arguments:
             homogeneous = self._homogeneous_carrier(pc_type, llvm_type, module_context, size)
             if homogeneous is not None:

@@ -159,6 +159,28 @@ class TestUnifiedRegistry(unittest.TestCase):
         retrieved = sm.lookup_variable("x")
         self.assertEqual(retrieved, var_info1)
 
+    def test_scopes_created_by_deferred_code_own_their_locals(self):
+        from unittest.mock import Mock, patch
+
+        from pythoc.scope_manager import ScopeManager, ScopeType
+        from pythoc.valueref import wrap_python_constant
+
+        manager = ScopeManager()
+        manager.enter_scope(ScopeType.FUNCTION)
+        manager.enter_scope(ScopeType.LABEL)
+        flow = Mock()
+        flow.is_terminated.side_effect = [False, True]
+
+        def cleanup(exiting):
+            with manager.scope(ScopeType.LABEL, flow):
+                local = VariableInfo(name="temp", value_ref=wrap_python_constant(42))
+                manager.declare_variable(local)
+                self.assertTrue(manager.is_declared_in_current_scope("temp"))
+            self.assertIsNone(manager.lookup_variable("temp"))
+
+        with patch.object(manager, "_emit_defers_for_scope", side_effect=cleanup):
+            manager.exit_scope(flow)
+
     def test_builtin_entity_table_is_frozen_and_shared(self):
         """Builtin entities live in the process-level frozen table"""
         from pythoc.builtin_entities import i32

@@ -90,6 +90,12 @@ class TestNativeCache(unittest.TestCase):
                                 cwd=self.cwd, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_new_extension_root_keeps_cached_class_dependencies(self):
+        self.stage(CACHE / 'shared_vector.py')
+        self.run_script(VERSION='v1')
+        # Only the entry suffix changes. Both Box users still need Vector.
+        self.run_script(VERSION='v2')
+
     def test_extension_rejects_ambiguous_python_names(self):
         def create(suffix):
             @compile(suffix=suffix)

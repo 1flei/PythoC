@@ -13,6 +13,28 @@ from typing import Optional
 from llvmlite import ir
 
 
+class IntegerExtension(Enum):
+    """Select which scalar C parameters and results carry LLVM extension attributes."""
+
+    NONE = auto()
+    BOOL = auto()
+    NARROW = auto()
+
+    def attribute(self, pc_type, llvm_type):
+        if (self is IntegerExtension.NONE or not isinstance(llvm_type, ir.IntType)
+                or llvm_type.width >= 32):
+            return None
+        from ...type_converter import get_base_type
+
+        base = get_base_type(pc_type)
+        if self is IntegerExtension.BOOL and not getattr(base, '_is_bool', False):
+            return None
+        signed = getattr(base, '_is_signed', None)
+        if signed is not None:
+            return 'signext' if signed else 'zeroext'
+        return None
+
+
 class PassingKind(Enum):
     """How a type should be passed/returned."""
     DIRECT = auto()      # Pass directly (no coercion needed)
@@ -60,6 +82,20 @@ class CoercedType:
 class FunctionABI:
     arguments: tuple[CoercedType, ...]
     result: CoercedType
+    use_byval: bool
+
+    def attributes(self):
+        """Return physical parameter and result attributes in NativeABI order."""
+        parameters = []
+        if self.result.is_indirect:
+            parameters.append((0, ('noalias', 'sret'), 0))
+        for index, argument in enumerate(self.arguments, start=len(parameters)):
+            if argument.is_indirect and self.use_byval:
+                parameters.append((index, ('byval',), 0))
+            elif argument.extension:
+                parameters.append((index, (argument.extension,), 0))
+        result = (self.result.extension,) if self.result.extension else ()
+        return tuple(parameters), result
 
     def function_type(self, var_arg=False):
         params = [argument.abi_type for argument in self.arguments]
@@ -77,8 +113,9 @@ class ABIInfo(ABC):
     - Alignment requirements
     """
 
-    def __init__(self, *, triple=None):
+    def __init__(self, *, integer_extension: IntegerExtension, triple=None):
         self._triple = triple
+        self._integer_extension = integer_extension
 
     def classify_return_type(self, pc_type, module_context) -> CoercedType:
         """Lower a PythoC return type to its C ABI representation."""
@@ -104,17 +141,25 @@ class ABIInfo(ABC):
                 logger.error(f'Expected a PythoC type in the C ABI signature, got {pc_type!r}',
                              node=logger.current_location(), exc_type=TypeError)
             llvm_type = pc_type.get_llvm_type(module_context)
-            return self._classify(pc_type, llvm_type, module_context, is_return=is_return)
+            if self.is_aggregate_type(llvm_type):
+                return self._classify_aggregate(
+                    pc_type, llvm_type, module_context, is_return=is_return)
+
+            return CoercedType(
+                PassingKind.DIRECT, original_type=llvm_type, is_return=is_return,
+                extension=self._integer_extension.attribute(pc_type, llvm_type),
+            )
 
     @abstractmethod
-    def _classify(self, pc_type, llvm_type, module_context, *, is_return) -> CoercedType:
-        """Classify a PythoC type and its derived LLVM storage."""
+    def _classify_aggregate(self, pc_type, llvm_type, module_context, *, is_return) -> CoercedType:
+        """Select the aggregate carrier without applying scalar extensions to it."""
 
     def classify_signature(self, param_types, return_type, module_context, *, var_arg=False):
         result = self.classify_return_type(return_type, module_context)
         args = (self.classify_argument_type(pc_type, module_context)
                 for pc_type in param_types)
-        return FunctionABI(tuple(self._allocate_argument_registers(args, result)), result)
+        return FunctionABI(tuple(self._allocate_argument_registers(args, result)), result,
+                           self.uses_byval_for_indirect_args())
 
     def _allocate_argument_registers(self, arguments, result):
         return arguments

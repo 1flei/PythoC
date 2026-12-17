@@ -219,6 +219,100 @@ def test_yield_internal_defer_break() -> i32:
     return result  # 3 + 1000 = 1003
 
 
+@compile
+def record_event(trace: ptr[i32], event: i32) -> void:
+    """Append a digit so the caller can observe cleanup order and multiplicity."""
+    trace[0] = trace[0] * 10 + event
+
+
+@compile
+def traced_producer(trace: ptr[i32]) -> i32:
+    defer(record_event, trace, 3)
+    yield 1
+    record_event(trace, 9)
+
+
+@compile
+def yield_exit_trace(stop: i32) -> i32:
+    trace: i32 = 0
+    for value in traced_producer(ptr(trace)):
+        record_event(ptr(trace), value)
+        defer(record_event, ptr(trace), 2)
+        if stop:
+            break
+    else:
+        record_event(ptr(trace), 5)
+    record_event(ptr(trace), 4)
+    return trace
+
+
+@compile
+def returning_producer(trace: ptr[i32], empty: i32) -> i32:
+    defer(record_event, trace, 3)
+    if empty:
+        return
+    yield 1
+    return
+
+
+@compile
+def producer_return_trace(empty: i32) -> i32:
+    trace: i32 = 0
+    for value in returning_producer(ptr(trace), empty):
+        record_event(ptr(trace), value)
+        defer(record_event, ptr(trace), 2)
+    else:
+        record_event(ptr(trace), 5)
+    return trace
+
+
+@compile
+def scoped_producer(trace: ptr[i32]) -> i32:
+    with label("producer"):
+        defer(record_event, trace, 3)
+        yield 1
+        record_event(trace, 9)
+
+
+@compile
+def scoped_break_trace() -> i32:
+    trace: i32 = 0
+    for value in scoped_producer(ptr(trace)):
+        record_event(ptr(trace), value)
+        defer(record_event, ptr(trace), 2)
+        break
+    record_event(ptr(trace), 4)
+    return trace
+
+
+@compile
+def two_values() -> i32:
+    yield 1
+    yield 3
+
+
+@compile
+def consumer_trace() -> i32:
+    trace: i32 = 0
+    for value in two_values():
+        record_event(ptr(trace), value)
+        defer(record_event, ptr(trace), 2)
+    record_event(ptr(trace), 4)
+    return trace
+
+
+@compile
+def conditional_consumer_trace(stop: i32) -> i32:
+    trace: i32 = 0
+    for value in two_values():
+        record_event(ptr(trace), value)
+        defer(record_event, ptr(trace), 2)
+        if stop:
+            break
+    record_event(ptr(trace), 4)
+    return trace
+
+
 # =============================================================================
 # Section 3: Defer with inline functions
 # =============================================================================
@@ -709,18 +803,40 @@ class TestDeferAdvanced(DeferredTestCase):
         self.assertEqual(result, 610)  # 6 defers * 100 + sum(0..4)
     
     # Section 2: Yield function with internal defer
-    # NOTE: Generator's function-level defer does not execute when inlined
-    # because the generator is inlined into caller, not a separate function call
     def test_yield_internal_defer_complete(self):
         """Yield internal defer - complete"""
         result = test_yield_internal_defer_complete()
-        self.assertEqual(result, 3)  # Only loop defers execute
+        self.assertEqual(result, 1003)
     
     def test_yield_internal_defer_break(self):
         """Yield internal defer - break"""
         result = test_yield_internal_defer_break()
-        self.assertEqual(result, 3)  # Only loop defers execute
+        self.assertEqual(result, 1003)
     
+    def test_yield_break_skips_producer_tail_and_else(self):
+        # Check exactly-once cleanup separately from its position in the trace.
+        self.assertCountEqual(str(int(yield_exit_trace(1))), '1234')
+
+    def test_yield_break_with_explicit_producer_scope(self):
+        self.assertEqual(scoped_break_trace(), 1234)
+
+    def test_yield_break_cleans_up_before_next_statement(self):
+        self.assertEqual(yield_exit_trace(1), 1234)
+
+    def test_yield_exhaustion_cleans_up_before_else(self):
+        self.assertEqual(yield_exit_trace(0), 129354)
+
+    def test_producer_return_cleans_up_before_else(self):
+        self.assertEqual(producer_return_trace(1), 35)
+        self.assertEqual(producer_return_trace(0), 1235)
+
+    def test_consumer_defer_with_conditional_break(self):
+        self.assertEqual(conditional_consumer_trace(0), 12324)
+        self.assertEqual(conditional_consumer_trace(1), 124)
+
+    def test_consumer_defer_without_break_runs_each_iteration(self):
+        self.assertEqual(consumer_trace(), 12324)
+
     # Section 3: Defer with inline functions
     def test_inline_defer_simple(self):
         """Inline with defer - simple"""
@@ -824,15 +940,12 @@ class TestDeferAdvanced(DeferredTestCase):
     def test_yield_complex_defer_complete(self):
         """Complex yield defer - complete"""
         result = test_yield_complex_defer_complete()
-        # Generator function-level defer doesn't execute (inlined)
-        # Only loop defers: 101+100+101+100 = 402
-        self.assertEqual(result, 402042)
+        self.assertEqual(result, 10402042)
     
     def test_yield_complex_defer_break(self):
         """Complex yield defer - break"""
         result = test_yield_complex_defer_break()
-        # Only loop defers execute
-        self.assertEqual(result, 402)
+        self.assertEqual(result, 10402)
     
     def test_defer_in_nested_yield_loops(self):
         """Defer in nested yield loops"""
@@ -877,14 +990,12 @@ class TestDeferAdvanced(DeferredTestCase):
     def test_defer_empty_yield(self):
         """Defer with empty yield"""
         result = test_defer_empty_yield()
-        # Generator function-level defer doesn't execute (inlined)
-        self.assertEqual(result, 0)
+        self.assertEqual(result, 100)
     
     def test_defer_single_yield(self):
         """Defer with single yield"""
         result = test_defer_single_yield()
-        # Generator function-level defer doesn't execute (inlined)
-        self.assertEqual(result, 42)  # Just the yield value
+        self.assertEqual(result, 100042)
     
     def test_defer_deeply_nested_goto(self):
         """Defer with deeply nested goto"""

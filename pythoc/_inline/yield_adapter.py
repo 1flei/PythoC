@@ -9,10 +9,9 @@ This is a simple forwarding layer with minimal logic.
 
 import ast
 import copy
-from typing import List, Optional, Dict, Any
 
 from .scope_analyzer import ScopeContext, build_caller_context
-from .exit_rules import YieldExitRule, _has_break_or_continue, _contains_return
+from .exit_rules import YieldExitRule, _has_break_or_continue
 from .kernel import ReturnValueChecker
 
 
@@ -54,13 +53,13 @@ class YieldInlineAdapter:
             capture_references: Original bindings captured at definition time.
 
         Returns:
-            (InlineResult, after_else_label, gen_done_label) tuple if
-            successful, (None, None, None) if failed.
+            (InlineResult, after_else_label) tuple if
+            successful, (None, None) if failed.
             Caller owns the full merge/restore lifecycle.
         """
         # Validate basic requirements
         if not self._is_inlinable(func_ast):
-            return (None, None, None)
+            return (None, None)
 
         loop_var = for_node.target
 
@@ -90,20 +89,12 @@ class YieldInlineAdapter:
         after_else_label = (names.fresh(f"_for_after_else_{get_next_id()}")
                             if body_has_break_or_continue else None)
 
-        # A return anywhere in the generator body exhausts the iterator: it
-        # jumps to a label placed at the end of the spliced body (before the
-        # consumer's else clause, which runs on normal exhaustion).
-        gen_done_label = None
-        if _contains_return(func_ast.body):
-            gen_done_label = names.fresh(f"_gen_done_{get_next_id()}")
-
         # Create exit rule for yield transformation with type annotation
         exit_rule = YieldExitRule(
             loop_var=loop_var,
             loop_body=loop_body,
             return_type_annotation=return_type_annotation,
             after_else_label=after_else_label,
-            gen_done_label=gen_done_label,
         )
         # A previous loop inferred its own target type. Only user bindings
         # constrain the type of a subsequent loop with the same target.
@@ -141,12 +132,12 @@ class YieldInlineAdapter:
             names=names,
         )
         if inline_result is None:
-            return (None, None, None)
+            return (None, None)
         inline_result.reference_bindings = definition.references
         inline_result.required_globals.update(consumer_globals)
 
         # Return InlineResult and labels for caller to own lifecycle
-        return (inline_result, after_else_label, gen_done_label)
+        return inline_result, after_else_label
     
     def _build_caller_context(self) -> ScopeContext:
         """

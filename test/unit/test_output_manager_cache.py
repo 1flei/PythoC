@@ -25,6 +25,27 @@ def _combined_hash(hashes):
 
 
 class TestCompileGroupScope(unittest.TestCase):
+    def test_repeated_registration_leaves_object_selection_to_flush(self):
+        from unittest.mock import patch
+
+        from pythoc import compile, i32
+        from pythoc.build.output_manager import get_output_manager
+        from pythoc.session import CompileSession
+
+        def define():
+            @compile(suffix='shared')
+            def answer() -> i32:
+                return 42
+
+            return answer
+
+        with CompileSession():
+            first = define()
+            with patch.object(get_output_manager(), '_group_object_cache_hit') as check:
+                second = define()
+            self.assertIs(first._func_info, second._func_info)
+            check.assert_not_called()
+
     def test_injects_only_referenced_names_and_preserves_captures(self):
         names = ('first', 'forward', 'shadowed', 'unused')
         group = {name: object() for name in names}

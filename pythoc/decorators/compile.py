@@ -13,6 +13,7 @@ import inspect
 import os
 import ast
 import sys
+from types import MappingProxyType
 from typing import Optional
 
 
@@ -87,12 +88,11 @@ def _materialize_single_specialization(template_wrapper, effect_key, effect_bind
             return template_wrapper
         # Non-default: call _compile_impl with effect_suffix
         from ..effect import restore_effect_context
-        original_scope = state.group_key[1] if state.group_key else None
 
         logger.debug(f"Materializing specialization: {state.original_name}_{effect_key}")
 
         with state.session, restore_effect_context(effect_bindings):
-            specialized_wrapper = state.specialize(effect_key, original_scope)
+            specialized_wrapper = state.specialize(effect_key)
 
         state.effect_specialized_cache[effect_key] = specialized_wrapper
         return specialized_wrapper
@@ -109,7 +109,7 @@ def _iter_global_compiled_wrappers(group_wrappers):
         for value in globals_dict.values():
             candidates = [value]
             value_dict = getattr(value, '__dict__', None)
-            if isinstance(value_dict, dict):
+            if isinstance(value_dict, (dict, MappingProxyType)):
                 candidates.extend(value_dict.values())
             for candidate in candidates:
                 if not callable(candidate) or not getattr(candidate, '_is_compiled', False):
@@ -134,7 +134,7 @@ def _effect_specialized_equivalent(value, effect_key):
     return binding.effect_specialized_cache.get(effect_key)
 
 
-def _copy_with_effect_specialized_attrs(value, effect_key):
+def _copy_with_effect_specialized_attrs(value, resolve):
     """Return a shallow namespace/copy with compiled attrs specialized."""
     from types import ModuleType
     if isinstance(value, ModuleType):
@@ -142,15 +142,6 @@ def _copy_with_effect_specialized_attrs(value, effect_key):
 
     value_dict = getattr(value, '__dict__', None)
     if value_dict is None or not hasattr(value_dict, 'items'):
-        return None
-
-    # Do not turn PythoC types/enums into namespaces; those are semantic types,
-    # not import namespace carriers.
-    if isinstance(value, type) and (
-        hasattr(value, 'get_llvm_type')
-        or hasattr(value, '_field_types')
-        or hasattr(value, '_enum_info')
-    ):
         return None
 
     replacements = {}
@@ -161,7 +152,7 @@ def _copy_with_effect_specialized_attrs(value, effect_key):
             attr_value = getattr(value, attr_name)
         except Exception:
             continue
-        replacement = _effect_specialized_equivalent(attr_value, effect_key)
+        replacement = resolve(attr_value)
         if replacement is not None and replacement is not attr_value:
             replacements[attr_name] = replacement
 
@@ -201,24 +192,47 @@ def _copy_with_effect_specialized_attrs(value, effect_key):
         return SimpleNamespace(**attrs)
 
 
-def _rewrite_globals_to_effect_specializations(wrappers, effect_key, by_name=None):
-    """Point specialized wrappers' ordinary globals at specialized imports.
+def _bind_effect_globals(syntax, globals_dict, resolve, replacement_cache):
+    """Bind imported functions and methods to their definition environment."""
+    from .._inline.definition_bindings import DefinitionSymbol
 
-    Only compilation_globals is rewritten. captured_effect_context owns fixed
-    provider references, even when the same object also occurs in globals.
-    """
+    methods = {}
+    for name, value in globals_dict.items():
+        # A semantic type must retain its identity. Keep its method bindings
+        # on the access syntax so they travel with an inlined producer.
+        if isinstance(value, type) and (
+            hasattr(value, 'get_llvm_type')
+            or hasattr(value, '_field_types')
+            or hasattr(value, '_enum_info')
+        ):
+            for attr, member in vars(value).items():
+                replacement = resolve(member)
+                if replacement is not None and replacement is not member:
+                    methods.setdefault(attr, {})[member] = replacement
+            continue
+
+        key = id(value)
+        if key not in replacement_cache:
+            replacement = resolve(value)
+            if replacement is None:
+                replacement = _copy_with_effect_specialized_attrs(value, resolve)
+            replacement_cache[key] = replacement
+        replacement = replacement_cache[key]
+        if replacement is not None and replacement is not value:
+            globals_dict[name] = replacement
+
+    if methods:
+        for node in ast.walk(syntax):
+            if isinstance(node, ast.Attribute) and node.attr in methods:
+                node._definition_methods = DefinitionSymbol(node.attr, methods[node.attr])
+
+
+def _rewrite_globals_to_effect_specializations(wrappers, effect_key, by_name=None):
+    """Bind ordinary globals while keeping captured effect providers fixed."""
     replacement_cache = {}
 
-    def get_replacement(value):
-        cache_key = id(value)
-        if cache_key in replacement_cache:
-            return replacement_cache[cache_key]
-
-        replacement = _effect_specialized_equivalent(value, effect_key)
-        if replacement is None:
-            replacement = _copy_with_effect_specialized_attrs(value, effect_key)
-        replacement_cache[cache_key] = replacement
-        return replacement
+    def resolve(value):
+        return _effect_specialized_equivalent(value, effect_key)
 
     for wrapper in wrappers:
         binding = getattr(wrapper, '_binding', getattr(wrapper, '_state', None))
@@ -231,10 +245,8 @@ def _rewrite_globals_to_effect_specializations(wrappers, effect_key, by_name=Non
                 (name, by_name[name]) for name in binding.referenced_names
                 if name in by_name)
 
-        for name, value in list(globals_dict.items()):
-            replacement = get_replacement(value)
-            if replacement is not None and replacement is not value:
-                globals_dict[name] = replacement
+        _bind_effect_globals(wrapper._func_info.ast_node, globals_dict, resolve,
+                             replacement_cache)
 
 
 def materialize_group_specialization(template_wrapper, effect_key, effect_bindings, _visited=None):
@@ -811,9 +823,7 @@ def _compile_impl(func_or_class, option_node,
     registration_identity = function_registration_identity(
         func_info, func_ast, user_globals, content, output_manager.registration_labels)
 
-    # --- Registration-phase cache: if the same group was already compiled
-    # and its object file is still up-to-date, reuse the existing wrapper
-    # instead of rebuilding AST / binding_state / compile_callback.
+    # Repeated declarations share one registration in the current session.
     with logger.at_node(func_ast, source=diagnostic_source):
         existing_wrapper = _try_reuse_cached_wrapper(
             output_manager, group_key, func, wrapper,
@@ -870,11 +880,11 @@ def _compile_impl(func_or_class, option_node,
 
     compile_callback = _make_compile_callback(wrapper, func_info)
 
-    def specialize(effect_key, scope):
+    def specialize(effect_key):
         st = wrapper._binding
         return _compile_impl(
             func, option_node, compile_suffix=st.compile_suffix, effect_suffix=effect_key,
-            captured_symbols=st.captured_symbols, effect_scope=scope,
+            captured_symbols=st.captured_symbols, effect_scope=scope_name,
             fn_attrs=func_info.fn_attrs,
             linkage=func_info.linkage, visibility=func_info.visibility,
             native_abi=func_info.native_abi)
@@ -1004,25 +1014,7 @@ def _try_reuse_cached_wrapper(
     output_manager, group_key, func, wrapper,
     compile_suffix, effect_suffix, registration_identity, node, *, native_symbol,
 ):
-    """Try to reuse an existing wrapper from a previously-registered group.
-
-    Two tiers of caching are checked in order:
-
-    1. On-disk cache: the group's ``.o`` file already exists and is
-       up-to-date. The flush-time cache will later reuse the object file;
-       here we only avoid rebuilding the registration metadata (AST parse,
-       FunctionInfo, FunctionBindingState) when an identical wrapper already
-       exists in this process.
-
-    2. In-process cache: no ``.o`` exists yet, but the same group already
-       holds wrappers in this process (e.g. a second instantiation of the
-       same generic type with the same ``type_suffix``). We clone the
-       existing ``FunctionBindingState`` onto the new wrapper, skipping the
-       expensive ``getsource -> ast.parse -> binding_state`` work entirely.
-       Compilation correctness is not affected because the real lowering
-       still happens at ``flush_all`` time when the ``.o`` is eventually
-       produced.
-    """
+    """Reuse registered bindings. Object and dependency reuse belongs to flush."""
     group = output_manager._all_groups.get(group_key)
     if group is None:
         return None
@@ -1043,30 +1035,12 @@ def _try_reuse_cached_wrapper(
                 return existing, binding
         return None, None
 
-    # Tier 1 – .o cache hit (object file on disk is fresh).
-    # Look for an in-process match first: without one the cache check
-    # cannot produce a wrapper, and running it mid-registration would
-    # compare the group's *partial* content-hash list against the complete
-    # cached one, producing guaranteed-miss noise (plus a deps-file read)
-    # for every decorated function.
     existing, binding = _find_match()
     if existing is not None and binding.registration_identity != registration_identity:
         logger.error(
             f"Function specialization collision for '{func.__name__}': "
             'signature, body or compile-time inputs differ; use distinct suffixes',
             node=node, exc_type=TypeError)
-    if existing is not None and output_manager._group_object_cache_hit(group_key, group):
-        _clone_binding_to_wrapper(binding, existing, wrapper)
-        # We still record type-layout dependencies from the current globals so
-        # source_embed edges are not lost across registration-phase reuse.
-        from ..build.deps import get_dependency_tracker
-        get_dependency_tracker().record_type_layout_deps_from_globals(
-            tuple(group_key), wrapper._binding.compilation_globals,
-        )
-        output_manager.add_wrapper_to_group(group_key, wrapper)
-        return wrapper
-
-    # Reuse the same match when the group has not been flushed yet.
     if existing is not None:
         _clone_binding_to_wrapper(binding, existing, wrapper)
         output_manager.add_wrapper_to_group(group_key, wrapper)

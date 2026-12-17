@@ -1,12 +1,87 @@
 """Unit tests for ABI classification -- argument vs return splits."""
 
+from contextlib import redirect_stderr
+from io import StringIO
 import unittest
+from unittest.mock import patch
 
 from llvmlite import ir
 
-from pythoc import array, f16, f32, f64, i8, i32, i64, simd, struct, u64, union
+from pythoc import (
+    array, bool as pc_bool, const, f16, f32, f64, i8, i16, i24, i32, i64,
+    simd, struct, u1, u8, u16, u32, u64, union,
+)
+from pythoc.artifact.native_abi import NativeABI
+from pythoc.builder import LLVMBuilder
+from pythoc.builder.abi import get_target_abi
 from pythoc.builder.abi.base import PassingKind
 from pythoc.builder.abi.x86_64 import X86_64ABI, _EightbyteClass, _merge_eightbytes
+from pythoc.logger import logger
+
+
+class TestScalarExtensions(unittest.TestCase):
+    def test_arguments_and_results_match_target_c_abi(self):
+        narrow = {
+            pc_bool: 'zeroext', u1: 'zeroext', i8: 'signext', u8: 'zeroext',
+            const[i16]: 'signext', u16: 'zeroext', i24: 'signext',
+        }
+        boolean_only = {pc_bool: 'zeroext'}
+        for triple, extensions in (
+            ('arm64-apple-darwin', narrow),
+            ('aarch64-apple-ios', narrow),
+            ('aarch64-unknown-linux-gnu', {}),
+            ('aarch64-pc-windows-msvc', {}),
+            ('armv7-none-eabi', narrow),
+            ('armv7-none-eabihf', narrow),
+            ('x86_64-unknown-linux-gnu', narrow),
+            ('x86_64-apple-darwin', narrow),
+            ('x86_64-pc-windows-msvc', boolean_only),
+            ('x86_64-w64-mingw32', boolean_only),
+        ):
+            abi = get_target_abi(triple)
+            context = ir.Context()
+            for typ in (*narrow, i32, u32, f32):
+                with self.subTest(triple=triple, typ=typ):
+                    signature = abi.classify_signature([typ], typ, context)
+                    for value in (signature.arguments[0], signature.result):
+                        self.assertEqual(value.extension, extensions.get(typ))
+                        self.assertEqual(value.abi_type, typ.get_llvm_type(context))
+
+    def test_declarations_compare_physical_attributes(self):
+        module = ir.Module()
+        module.triple = 'arm64-apple-darwin'
+        builder = LLVMBuilder()
+        original = builder.declare_function(module, 'convert', [u8], i16).ir_function
+
+        def redeclare(arg, result, abi=None):
+            return builder.declare_function(
+                module, 'convert', [arg], result, existing_func=original, native_abi=abi,
+            ).ir_function
+
+        explicit = NativeABI(parameters=((0, ('zeroext',), 0),), result=('signext',))
+        self.assertIs(redeclare(u8, i16, explicit), original)
+        with redirect_stderr(StringIO()), patch.object(logger, 'raise_on_error', True):
+            for arg, result, abi in ((i8, i16, None), (u8, u16, None), (u8, i16, NativeABI())):
+                with self.subTest(arg=arg, result=result, abi=abi):
+                    with self.assertRaisesRegex(TypeError, 'Conflicting native signature'):
+                        redeclare(arg, result, abi)
+
+    def test_extension_after_hidden_result_pointer(self):
+        abi = get_target_abi('arm64-apple-darwin')
+        large = struct[i64, i64, i64]
+        signature = abi.classify_signature([i8, u16], large, ir.Context())
+        self.assertEqual(signature.attributes(), ((
+            (0, ('noalias', 'sret'), 0),
+            (1, ('signext',), 0),
+            (2, ('zeroext',), 0),
+        ), ()))
+
+    def test_byte_aggregate_is_not_a_scalar(self):
+        for triple in ('arm64-apple-darwin', 'x86_64-unknown-linux-gnu', 'armv7-none-eabi'):
+            with self.subTest(triple=triple):
+                result = get_target_abi(triple).classify_return_type(struct[u8], ir.Context())
+                self.assertEqual(result.abi_type, ir.IntType(8))
+                self.assertIsNone(result.extension)
 
 
 class TestX86_64ArgumentVsReturnClassification(unittest.TestCase):
@@ -157,8 +232,6 @@ class TestX86_64ArgumentVsReturnClassification(unittest.TestCase):
             self.assertEqual(integer.abi_type, ir.IntType(64))
 
     def test_short_vector_classes_match_platform_and_alignment(self):
-        from pythoc.builder.abi import get_target_abi
-
         boxed_int = struct[simd[i64, 1]]
         darwin = get_target_abi('x86_64-apple-darwin')
         self.assertEqual(self.abi.classify_argument_type(boxed_int, self.context).abi_type,
@@ -257,7 +330,6 @@ class TestX86_64WindowsPow2Sizes(unittest.TestCase):
             sysv.classify_return_type(three, self.context).kind, PassingKind.COERCE)
 
     def test_get_target_abi_sets_pow2_rule_on_windows(self):
-        from pythoc.builder.abi import get_target_abi
         abi = get_target_abi('x86_64-pc-windows-gnu')
         self.assertTrue(getattr(abi, '_pow2_register_sizes', False))
         three = struct[i8, i8, i8]
@@ -341,8 +413,6 @@ class TestAArch64HFAPrecedence(unittest.TestCase):
         self.assertNotEqual(r.coerced_type, ir.ArrayType(ir.FloatType(), 2))
 
     def test_explicit_record_alignment_affects_argument_carrier_by_platform(self):
-        from pythoc.builder.abi import get_target_abi
-
         @struct(abi_alignment=128)
         class AlignedFloat:
             value: f32

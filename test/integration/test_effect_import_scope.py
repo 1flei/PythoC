@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
-from pythoc import compile, effect, i32
+from pythoc import compile, effect, i32, ptr
 from pythoc.session import CompileSession
 from effect_lib import import_scope_lib as source
 from effect_lib.import_scope_lib import read_scalar as default_scalar
@@ -32,14 +32,19 @@ import_entry = builtins.__import__
 
 with effect(import_provider=ArenaProvider, import_scalar=11, suffix='hook_arena'):
     from effect_lib.import_scope_lib import read_value as arena_read
+    from effect_lib.import_scope_lib import via_method as arena_method
+    from effect_lib.import_scope_lib import via_nested_method as arena_nested
+    from effect_lib.import_scope_lib import via_inline_method as arena_inline_method
     from effect_lib.import_scope_lib import read_with_compile_suffix as arena_suffix
     from effect_lib.import_scope_lib import yield_value as arena_yield
+    from effect_lib.import_scope_lib import yield_method as arena_yield_method
     assert source.read_value is default_value
     assert builtins.__import__ is import_entry
 
     with effect(import_provider=OtherProvider, import_scalar=22, suffix='hook_other'):
         from effect_lib.import_scope_lib import read_value as other_read
         from effect_lib.import_scope_lib import read_scalar as other_scalar
+        from effect_lib.import_scope_lib import via_nested_method as other_nested
 
     from effect_lib.import_scope_facade import read_value as arena_again
     from effect_lib.import_scope_cold import (
@@ -81,6 +86,15 @@ def bound_yield() -> i32:
     return value
 
 
+@compile
+def bound_method_yield() -> i32:
+    total: i32 = 0
+    for item in arena_yield_method():
+        reader: source.Reader = (1,)
+        total += item * 100 + source.Reader.read(ptr(reader))
+    return total
+
+
 session = CompileSession.current()
 barrier = threading.Barrier(2)
 thread_bindings = {}
@@ -119,6 +133,19 @@ class TestEffectImportScope(unittest.TestCase):
         self.assertEqual(other_read(), 22)
         self.assertEqual(arena_suffix(), 11)
 
+    def test_import_override_through_inline_method(self):
+        self.assertEqual(source.via_method(), 8)
+        self.assertEqual(source.via_inline_method(), 8)
+        self.assertEqual(arena_inline_method(), 12)
+
+    def test_import_override_through_compiled_method(self):
+        self.assertEqual(arena_method(), 12)
+
+    def test_nested_method_bindings_are_isolated(self):
+        self.assertEqual(other_nested(), 46)
+        self.assertEqual(arena_nested(), 24)
+        self.assertEqual(source.via_nested_method(), 16)
+
     def test_compiled_calls_preserve_lexical_bindings(self):
         self.assertEqual(lexical_call(), 7)
         self.assertEqual(bound_calls(), 47)
@@ -135,6 +162,9 @@ class TestEffectImportScope(unittest.TestCase):
 
     def test_yield_import_has_a_fixed_specialization(self):
         self.assertEqual(bound_yield(), 11)
+
+    def test_method_in_imported_producer_keeps_its_own_binding(self):
+        self.assertEqual(bound_method_yield(), 1208)
 
     def test_library_pinning_wins_during_cold_import(self):
         self.assertEqual(read_pin(), 37)

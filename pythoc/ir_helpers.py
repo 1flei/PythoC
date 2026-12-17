@@ -276,8 +276,8 @@ def define_native_alias(module, name, target_name, linkage, visibility, node,
         compatible = (isinstance(declaration, ir.Function)
                       and declaration.is_declaration
                       and declaration.function_type == value_type
-                      and (indirect or getattr(declaration, '_pc_native_abi', None)
-                           == getattr(target, '_pc_native_abi', None))
+                      and (indirect or getattr(declaration, '_pc_abi_attributes', ((), ()))
+                           == getattr(target, '_pc_abi_attributes', ((), ())))
                       and (declaration.calling_convention or 'ccc')
                       == (target.calling_convention or 'ccc'))
     elif not indirect and isinstance(target, ir.GlobalVariable) and target.initializer is not None:

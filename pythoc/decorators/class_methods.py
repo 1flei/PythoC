@@ -221,5 +221,8 @@ def wrap_class_method_as_python_value(member, node):
     from ..valueref import wrap_value
     from ..builtin_entities.python_type import PythonType
 
+    methods = getattr(node, '_definition_methods', None)
+    if methods is not None:
+        member = methods.value.get(member, member)
     py_type = PythonType.wrap(member, is_constant=True)
     return wrap_value(member, kind="python", type_hint=py_type)

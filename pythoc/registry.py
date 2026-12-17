@@ -285,33 +285,30 @@ class _InternalVariableRegistry:
         self.scopes: List[Dict[str, VariableInfo]] = [{}]
         self.global_vars: Dict[str, VariableInfo] = {}
         self.type_inference_ctx: Optional[Any] = None
-        self._scope_level = 0
 
-    def enter_scope(self):
-        self.scopes.append({})
-        self._scope_level += 1
+    def enter_scope(self, variables):
+        self.scopes.append(variables)
 
     def exit_scope(self) -> Dict[str, VariableInfo]:
         if len(self.scopes) > 1:
-            scope_vars = self.scopes.pop()
-            self._scope_level -= 1
-            return scope_vars
+            return self.scopes.pop()
         return {}
 
-    def declare(self, var_info: VariableInfo, allow_shadow: bool = False):
-        """Declare a variable in the current scope.
+    def declare(self, var_info: VariableInfo, *, allow_shadow: bool, outer: int):
+        """Declare in the current scope or an enclosing lexical scope.
 
         Raises ``NameError`` if the variable already exists in the current
         scope and ``allow_shadow`` is False.
         """
-        current_scope = self.scopes[-1]
+        depth = len(self.scopes) - 1 - outer
+        current_scope = self.scopes[depth]
         if var_info.name in current_scope and not allow_shadow:
             existing = current_scope[var_info.name]
             raise NameError(
                 f"Variable '{var_info.name}' already declared in this scope "
                 f"(line {existing.line_number})"
             )
-        var_info.scope_level = self._scope_level
+        var_info.scope_level = depth
         current_scope[var_info.name] = var_info
         if self.type_inference_ctx and var_info.type_hint:
             self.type_inference_ctx.set_var_type(var_info.name, var_info.type_hint)
@@ -340,12 +337,11 @@ class _InternalVariableRegistry:
     def clear(self):
         self.scopes = [{}]
         self.global_vars.clear()
-        self._scope_level = 0
 
     def __repr__(self) -> str:
         return (
             f"_InternalVariableRegistry(scopes={len(self.scopes)}, "
-            f"level={self._scope_level})"
+            f"level={len(self.scopes) - 1})"
         )
 
 

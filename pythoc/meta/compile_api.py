@@ -344,7 +344,7 @@ def compile_ast(
 
     compile_callback = _make_compile_callback(wrapper, func_info)
 
-    def specialize(effect_key, scope):
+    def specialize(effect_key):
         st = wrapper._binding
         return compile_ast(
             fn_ast, name=func_name, param_types=param_type_hints,
@@ -353,7 +353,7 @@ def compile_ast(
             visibility=visibility,
             _native_abi=_native_abi,
             source_file=st.source_file, source_code=source_code, start_line=start_line,
-            effect_suffix=effect_key, effect_scope=scope)
+            effect_suffix=effect_key, effect_scope=identity_parts[0])
 
     binding_state.specialize = specialize
 

@@ -37,13 +37,6 @@ class ScopeType(Enum):
     MATCH = auto()      # Match case block
 
 
-@dataclass(frozen=True)
-class _ScopedBindings:
-    """Compiler-only context for bindings local to a spliced body."""
-
-    names: tuple[str, ...]
-
-
 @dataclass
 class LabelContext:
     """Context for a scoped label
@@ -95,6 +88,7 @@ class Scope:
     
     # Variables declared in this scope (name -> VariableInfo)
     variables: Dict[str, Any] = field(default_factory=dict)
+    outer_bindings: Tuple[str, ...] = ()
     
     # Deferred calls registered in this scope
     defers: List[DeferInfo] = field(default_factory=list)
@@ -178,9 +172,6 @@ class ScopeManager:
         Returns:
             The new Scope object
         """
-        # Sync with var_registry
-        self._var_registry.enter_scope()
-
         scope = Scope(
             depth=len(self._scopes) + 1,
             scope_type=scope_type,
@@ -188,6 +179,7 @@ class ScopeManager:
             break_target=break_target,
             label_ctx=label_ctx
         )
+        self._var_registry.enter_scope(scope.variables)
         self._scopes.append(scope)
         
         logger.debug(f"Entered scope {scope}")
@@ -353,17 +345,19 @@ class ScopeManager:
         return self.get_loop_scope_depth() is not None
     
     def declare_variable(self, var_info: Any, allow_shadow: bool = False):
-        """Declare a variable in the current scope
-
-        This syncs with var_registry and tracks in scope.
-        """
-        self._var_registry.declare(var_info, allow_shadow=allow_shadow)
-        if self._scopes:
-            self._scopes[-1].variables[var_info.name] = var_info
+        """Declare a variable in its lexical scope."""
+        # Generated cleanup scopes forward inferred loop targets to their
+        # enclosing scope. A real branch or unrolled iteration stops here.
+        depth = self.current_depth
+        while depth and var_info.name in self._scopes[depth - 1].outer_bindings:
+            depth -= 1
+        # During defer emission the exiting scope still owns its variables
+        # but is off the cleanup stack. Count from the current binding scope.
+        self._var_registry.declare(
+            var_info, allow_shadow=allow_shadow, outer=self.current_depth - depth)
         # Preserve for DWARF local variable emission after IR generation.
         self._function_variables.append(var_info)
         # Record hazard for sibling crossing check
-        depth = self.current_depth
         lineno = getattr(var_info, 'line_number', None)
         if lineno is not None:
             self._scope_hazards.setdefault(depth, []).append(
@@ -386,21 +380,6 @@ class ScopeManager:
             yield
         finally:
             self._binding_aliases = previous
-
-    @contextmanager
-    def scoped_bindings(self, names):
-        """Restore the selected bindings after an otherwise in-place expansion."""
-        mappings = (self._var_registry.scopes[-1], self.current_scope.variables)
-        saved = [{name: mapping.get(name) for name in names} for mapping in mappings]
-        try:
-            yield
-        finally:
-            for mapping, previous in zip(mappings, saved):
-                for name, binding in previous.items():
-                    if binding is None:
-                        mapping.pop(name, None)
-                    else:
-                        mapping[name] = binding
 
     def is_declared_in_current_scope(self, name: str) -> bool:
         """Check if variable is declared in the current scope"""

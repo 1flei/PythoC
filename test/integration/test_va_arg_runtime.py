@@ -26,7 +26,7 @@ sys.path.insert(
 )
 
 from pythoc import (
-    compile, extern, i32, i64, f32, f64, u8, u64, ptr, i8, void, struct,
+    compile, extern, inline, i32, i64, f32, f64, u8, u64, ptr, i8, void, struct,
     va_start, va_arg, va_end,
 )
 from pythoc.build import flush_all_pending_outputs
@@ -154,6 +154,38 @@ def va_read_aggregate_carriers(dummy: i32, *args) -> i64:
 # ============================================================================
 # Part 2: pythoc caller wrappers (compile-time IR-level calls)
 # ============================================================================
+
+@inline
+def forward_varargs(callee, *args):
+    return callee(0, *args)
+
+
+@compile
+def forward_integer(n: i32) -> i32:
+    return forward_varargs(va_first_i32, n)
+
+
+@compile
+def forward_wide(a: i64, b: i64) -> i64:
+    return forward_varargs(va_sum_two_i64, a, b)
+
+
+@compile
+def forward_double(a: f64, b: f64) -> f64:
+    return forward_varargs(va_sum_two_f64, a, b)
+
+
+@compile
+def forward_pointer() -> i32:
+    byte: i8 = 0
+    address = ptr(byte)
+    return i32(forward_varargs(va_read_ptr, address) == address)
+
+
+@compile
+def forward_promoted(n: u8, x: f32) -> f64:
+    return forward_varargs(va_mixed_i32_f64, n, x)
+
 
 @compile
 def test_call_sum_three_i32() -> i32:
@@ -379,6 +411,21 @@ class TestPythonExternVarargs(unittest.TestCase):
 
 class TestVaArgPythocCallsPythoc(unittest.TestCase):
     """pythoc @compile wrapper calls another @compile varargs function."""
+
+    def test_inline_forwarding_applies_default_promotions(self):
+        self.assertEqual(forward_promoted(255, 1.25), 256.25)
+
+    def test_inline_forwarding_reads_integer_value(self):
+        self.assertEqual(forward_integer(37), 37)
+
+    def test_inline_forwarding_preserves_wide_values(self):
+        self.assertEqual(forward_wide(1 << 40, -7), (1 << 40) - 7)
+
+    def test_inline_forwarding_preserves_doubles(self):
+        self.assertEqual(forward_double(3.25, -1.5), 1.75)
+
+    def test_inline_forwarding_preserves_pointer_identity(self):
+        self.assertEqual(forward_pointer(), 1)
 
     def test_sum_three_i32(self):
         self.assertEqual(test_call_sum_three_i32(), 60)

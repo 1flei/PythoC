@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from llvmlite import ir
 
-from pythoc import linear
+from pythoc import i32, linear
 from pythoc._inline.arguments import bind_argument_values, bind_evaluated_call
 from pythoc._inline.constant_loop_adapter import ConstantLoopAdapter
 from pythoc._inline.exit_rules import ReturnExitRule
@@ -78,6 +78,22 @@ class EvaluatedArgumentsTest(unittest.TestCase):
         self.assertEqual(actual.linear_owner_id, 41)
         self.assertEqual(actual.linear_path, (1, 0))
         self.assertIs(actual.require_place(), place)
+
+    def test_starred_arguments_read_places_once_and_retain_their_origin(self):
+        from pythoc.literal_protocol import wrap_literal_result
+
+        place = ir.Constant(i32.get_llvm_type().as_pointer(), None)
+        slot = wrap_value(place, kind='address', address=place, type_hint=i32)
+        value = ir.Constant(ir.IntType(32), 42)
+        carrier = wrap_literal_result((slot, slot.clone(value=value)))
+        name, = bind_argument_values(self.visitor, [carrier])
+        argument_list = ast.Name(id=name, ctx=ast.Load())
+        with patch('pythoc.ir_helpers.safe_load', return_value=value) as load:
+            first, second = self.visitor._expand_starred_struct(argument_list)
+        load.assert_called_once()
+        for argument in (first, second):
+            self.assertIs(argument.value, value)
+            self.assertIs(argument.require_place(), place)
 
     def test_owned_storage_gets_its_own_binding_identity(self):
         place = ir.Constant(linear.get_llvm_type().as_pointer(), None)

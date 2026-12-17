@@ -177,12 +177,6 @@ def _record_dependency(func_info, binding_state, caller_group_key):
 def _declare_or_get(func_info, actual_func_name, module, node=None):
     """Get existing or declare new ir.Function in the module."""
     existing = module.globals.get(actual_func_name)
-    if existing is not None:
-        if getattr(existing, '_pc_native_abi', None) != func_info.native_abi:
-            logger.error(f"Conflicting native signature for '{actual_func_name}'",
-                         node=node, exc_type=TypeError)
-        return existing
-
     # Rebind quoted (string) pointees against the callee's own visible
     # namespaces and the session registry, so the declaration here matches
     # the definition in the callee's module.
@@ -211,9 +205,11 @@ def _declare_or_get(func_info, actual_func_name, module, node=None):
     func_wrapper = LLVMBuilder().declare_function(
         module, actual_func_name, param_types, return_type,
         var_arg=bool(func_info.has_llvm_varargs),
-        native_abi=func_info.native_abi,
+        native_abi=func_info.native_abi, existing_func=existing,
     )
     ir_func = func_wrapper.ir_function
+    if existing is not None:
+        return ir_func
     if func_info.visibility is not None:
         from .ir_helpers import llvm_symbol_prefix
         ir_func.linkage = llvm_symbol_prefix(None, func_info.visibility)
@@ -304,26 +300,16 @@ def lower_extern_wrapper(
         if callable_pc_type.calling_convention == 'stdcall' else 'ccc'
     )
     native_abi = callable_pc_type._native_abi
-    if native_abi is not None:
-        convention = native_abi.convention
     existing = module.globals.get(c_name)
-    if existing is not None:
-        if not isinstance(existing, ir.Function):
-            logger.error(f"Extern function '{c_name}' names a data symbol",
-                         node=node, exc_type=TypeError)
-        if (existing.calling_convention or 'ccc') != convention:
-            logger.error(f"Conflicting calling convention for '{c_name}'",
-                         node=node, exc_type=TypeError)
 
     from .builder import LLVMBuilder
 
     func_wrapper = LLVMBuilder().declare_function(
         module, c_name, callable_pc_type.param_types, callable_pc_type.return_type,
         var_arg=varargs_name is not None, existing_func=existing, is_extern=True,
-        native_abi=native_abi,
+        native_abi=native_abi, convention=convention,
     )
     ir_func = func_wrapper.ir_function
-    ir_func.calling_convention = convention
     attrs = extern_wrapper.config.get('attrs') or ()
     if ir_func.is_declaration:
         from .ir_helpers import llvm_symbol_prefix, merge_native_declaration
