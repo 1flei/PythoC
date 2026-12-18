@@ -73,7 +73,28 @@ def namespace_yield_call() -> i32:
     return result
 
 
+class SwitchingProvider:
+    def __init__(self):
+        self.implementations = iter([before, after])
+
+    @property
+    def value(self):
+        return next(self.implementations)
+
+
+switching_provider = SwitchingProvider()
+
+
+@compile
+def selected() -> i32:
+    with effect(dynamic_role=switching_provider):
+        return effect.dynamic_role.value()
+
+
 class TestEffectProviderBindings(unittest.TestCase):
+    def test_provider_property_selects_the_first_implementation(self):
+        self.assertEqual(selected(), 11)
+
     def test_temporary_provider_has_no_lasting_role(self):
         self.assertEqual(before(), 11)
         self.assertEqual(after(), 22)

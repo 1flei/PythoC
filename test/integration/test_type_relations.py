@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import pythoc
 
@@ -14,7 +15,7 @@ from pythoc.builtin_entities.python_type import PythonType
 from pythoc.builtin_entities.struct import create_struct_type
 from pythoc.build.output_manager import clear_failed_group
 from pythoc.build import flush_all_pending_outputs
-from pythoc.logger import set_raise_on_error
+from pythoc.logger import logger, set_raise_on_error
 from pythoc.session import CompileSession
 from pythoc.target_layout import default_target_triple
 
@@ -455,6 +456,137 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertEqual(select(1, -1, 1), 4294967295)
         self.assertEqual(select(0, -1, 1), 1)
         self.assertEqual(divide(-1, 2), 2147483647)
+
+    def test_enum_field_writes_respect_const_and_refinement(self):
+        choice = _create_enum_type([('Ok', i32, 0), ('Empty', None, 1)], i32, node=None)
+        checked = refined[choice, 'checked']
+
+        @compile(suffix='relation_const_enum_tag')
+        def tag(value: ptr[const[choice]]) -> i32:
+            value[0][0] = 1
+            return 0
+
+        self._reject(tag, 'Cannot reassign to const', RuntimeError)
+
+        @compile(suffix='relation_const_enum_payload')
+        def payload(value: ptr[const[choice]]) -> i32:
+            value[0][1][0] = 42
+            return 0
+
+        self._reject(payload, 'Cannot reassign to const', RuntimeError)
+
+        @compile(suffix='relation_refined_enum_tag')
+        def invalidate(value: checked) -> i32:
+            value[0] = 1
+            return 0
+
+        self._reject(invalidate, 'Cannot reassign to const', RuntimeError)
+
+    def test_enum_linear_tag_write_warns(self):
+        from pythoc import consume, linear
+
+        os.chdir(self.tmp_path)
+        resource = _create_enum_type([('Open', linear, 0), ('Closed', None, 1)], i32, node=None)
+
+        @compile(suffix='relation_linear_enum_retag')
+        def discard() -> i32:
+            item = resource(resource.Open, linear())
+            item[0] = resource.Closed
+            match item:
+                case (resource.Open, token):
+                    consume(token)
+                    return 1
+                case resource.Closed:
+                    return 0
+
+        with patch.object(logger, 'warning') as warning:
+            flush_all_pending_outputs()
+        warning.assert_called_once()
+        self.assertIn('enum tag', warning.call_args.args[0])
+        self.assertIsNotNone(warning.call_args.kwargs['node'])
+
+    def test_enum_nested_payload_write_warns(self):
+        os.chdir(self.tmp_path)
+        record = create_struct_type([i32], ['count'])
+        result = _create_enum_type([('Ok', record, 0), ('Empty', None, 1)], i32, node=None)
+
+        @compile(suffix='relation_enum_nested_write')
+        def update() -> i32:
+            data: record = (40,)
+            item = result(result.Ok, data)
+            item[1].Ok.count += 2
+            return item[1][0].count
+
+        with patch.object(logger, 'warning') as warning:
+            flush_all_pending_outputs()
+        warning.assert_called_once()
+        self.assertIn('enum payload', warning.call_args.args[0])
+
+    def test_enum_whole_value_and_pointee_writes_are_quiet(self):
+        os.chdir(self.tmp_path)
+        state = _create_enum_type([('A', None, 0), ('B', None, 1)], i32, node=None)
+        result = _create_enum_type([('Ok', ptr[i32], 0), ('Empty', None, 1)], i32, node=None)
+
+        @compile(suffix='relation_enum_indirect_write')
+        def update() -> i32:
+            value: i32 = 0
+            flag = state(state.A)
+            flag[0] = state.B
+            item = result(result.Empty)
+            item = result(result.Ok, ptr(value))
+            item[1][0][0] = 41
+            return flag[0] + value
+
+        with patch.object(logger, 'warning') as warning:
+            flush_all_pending_outputs()
+        warning.assert_not_called()
+
+    def test_enum_refined_payload_reads_are_quiet(self):
+        checked = refined[i32, 'nonzero']
+        result = _create_enum_type([('Ok', checked, 0), ('Empty', None, 1)], i32, node=None)
+
+        @compile(suffix='relation_enum_valid_proof')
+        def read() -> i32:
+            item = result(result.Ok, checked(42))
+            direct: checked = item[1][0]
+            match item:
+                case (result.Ok, value):
+                    proven: checked = value
+                    return proven + direct
+                case result.Empty:
+                    return -1
+
+        with patch.object(logger, 'warning') as warning:
+            self.assertEqual(read(), 84)
+        warning.assert_not_called()
+
+    def test_enum_negative_index_rejected_before_lowering(self):
+        choice = _create_enum_type([('Ok', i32, 0)], i32, node=None)
+
+        @compile(suffix='relation_negative_enum_index')
+        def invalid(value: ptr[choice]) -> i32:
+            return value[0][-1][0]
+
+        self._reject(invalid, 'out of range', IndexError)
+
+    def test_enum_volatile_tag_and_payload_access(self):
+        from pythoc import volatile
+
+        os.chdir(self.tmp_path)
+        choice = _create_enum_type([('Ok', i32, 0)], i32, node=None)
+
+        @compile(suffix='relation_volatile_enum')
+        def access(value: ptr[volatile[choice]]) -> i32:
+            value[0][1][0] = 42
+            return value[0][0] + value[0][1][0]
+
+        with patch.object(logger, 'warning') as warning:
+            flush_all_pending_outputs()
+        warning.assert_called_once()
+        self.assertIn('enum payload', warning.call_args.args[0])
+        emitted = str(access._func_info.llvm_function)
+        self.assertEqual(emitted.count('store volatile i32'), 1)
+        self.assertEqual(emitted.count('load volatile i32,'), 2)
 
     def test_enum_constructor_rejects_invalid_variant_shapes(self):
         result = _create_enum_type([('Ok', i32, 0), ('Empty', None, 1)], i32, node=None)
@@ -1139,6 +1271,18 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertIn('load ' + str(signature.get_llvm_type()), generated)
         from llvmlite import binding
         binding.parse_assembly(str(invoke._func_info.llvm_function.module)).verify()
+
+    def test_native_callback_cannot_drop_calling_convention(self):
+        from pythoc.artifact.native_abi import NativeABI
+
+        signature = NativeABI('win64cc')(func[i32, i32])
+
+        @compile(suffix='relation_native_callback_mismatch')
+        def invalid(native: signature, value: i32) -> i32:
+            callback: func[i32, i32] = native
+            return callback(value)
+
+        self._reject(invalid, 'win64cc')
 
     def test_extern_convention_cannot_disappear_in_ordinary_callback(self):
         from pythoc import extern

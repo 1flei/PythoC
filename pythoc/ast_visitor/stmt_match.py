@@ -9,6 +9,7 @@ from ..ir_helpers import initialize_storage
 from ..literal_protocol import get_unpack_values, project_subscript
 from ..logger import logger
 from ..scope_manager import ScopeType
+from ..type_converter import get_base_type
 from ..match_exhaustive import PatternKind, PatternNormalizer
 
 
@@ -256,8 +257,9 @@ class MatchStatementMixin:
                         ast.Eq(), tag, pattern.value_ref, node))
                     fields = ()
                     if pattern.field_indices:
-                        payload = project_subscript(self, subject, 1, node)
-                        item = project_subscript(self, payload, pattern.payload_index, node)
+                        enum_type = get_base_type(subject.type_hint)
+                        item = enum_type._project_variant(
+                            self, subject, pattern.payload_index, node)
                         fields = ((pattern.sub_patterns[0], item),)
                 elif pattern.constructor_name == 'sequence':
                     fields = zip(pattern.sub_patterns, get_unpack_values(self, subject, node))

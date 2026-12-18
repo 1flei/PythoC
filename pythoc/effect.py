@@ -493,22 +493,22 @@ class EffectNamespace:
         object.__setattr__(self, '_suffix', suffix)
 
     def __getattr__(self, attr: str) -> Any:
-        impl = self._get_impl()
+        return self._read_attribute(self._get_impl(), attr)
+
+    def _read_attribute(self, impl, attr):
+        name = object.__getattribute__(self, '_name')
         if impl is None:
-            name = object.__getattribute__(self, '_name')
             raise AttributeError(
                 f"Effect '{name}' has no implementation bound. "
                 f"Use effect.default({name}=impl) or effect.{name} = impl to set one."
             )
-
-        if hasattr(impl, attr):
+        try:
             return getattr(impl, attr)
-
-        name = object.__getattribute__(self, '_name')
-        raise AttributeError(
-            f"Effect '{name}' implementation {type(impl).__name__} "
-            f"has no attribute '{attr}'"
-        )
+        except AttributeError:
+            raise AttributeError(
+                f"Effect '{name}' implementation {type(impl).__name__} "
+                f"has no attribute '{attr}'"
+            ) from None
 
     def __setattr__(self, attr: str, value: Any) -> None:
         # Setting attributes on the namespace sets them on the implementation
@@ -565,22 +565,11 @@ class EffectNamespace:
         else:
             impl, _ = _resolve_compile_binding(manager, name, visitor)
 
-        if impl is None:
+        try:
+            attr_value = self._read_attribute(impl, attr_name)
+        except AttributeError as error:
             from .logger import logger
-            logger.error(
-                f"Effect '{name}' has no implementation bound. "
-                f"Use effect.default({name}=impl) or effect.{name} = impl to set one.",
-                node=node, exc_type=AttributeError
-            )
-        if not hasattr(impl, attr_name):
-            from .logger import logger
-            logger.error(
-                f"Effect '{name}' implementation {type(impl).__name__} "
-                f"has no attribute '{attr_name}'",
-                node=node, exc_type=AttributeError
-            )
-
-        attr_value = getattr(impl, attr_name)
+            logger.error(str(error), node=node, exc_type=AttributeError)
 
         # Wrap the attribute value for the compiler
         from .valueref import wrap_value

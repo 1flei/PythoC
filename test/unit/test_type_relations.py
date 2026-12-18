@@ -24,6 +24,26 @@ class TypeRelationsTest(unittest.TestCase):
         contexts.enter_context(patch.object(logger, 'raise_on_error', True))
         contexts.enter_context(CompileSession())
 
+    def test_native_callback_conversion_preserves_the_full_contract(self):
+        from pythoc import u8
+        from pythoc.artifact.native_abi import NativeABI
+
+        signature = func[u8, u8]
+        abi = NativeABI(parameters=((0, ('zeroext',), 0),))
+        native = abi(signature)
+        self.assertTrue(can_convert(native, abi(func['value': u8, u8])))
+        for other in (signature, NativeABI()(signature),
+                      NativeABI('win64cc', abi.parameters)(signature),
+                      NativeABI(parameters=abi.parameters, result=('zeroext',))(signature)):
+            with self.subTest(other=other):
+                self.assertFalse(can_convert(native, other))
+                self.assertFalse(can_convert(other, native, mode='explicit'))
+
+    def test_enum_negative_field_index(self):
+        choice = _create_enum_type([('Ok', i32, 0)], i32, node=None)
+        with self.assertRaisesRegex(IndexError, 'out of range'):
+            choice.get_field_type(-1)
+
     def test_pointee_qualifiers_are_directional(self):
         self.assertTrue(can_convert(ptr[i32], ptr[const[i32]]))
         self.assertFalse(can_convert(ptr[const[i32]], ptr[i32]))

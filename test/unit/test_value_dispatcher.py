@@ -1,5 +1,6 @@
 import ast
 import unittest
+from unittest.mock import patch
 
 from llvmlite import ir
 
@@ -387,6 +388,31 @@ class TestValueRefDispatcherRuntimeSemantics(unittest.TestCase):
         block = function.append_basic_block("entry")
         builder = ir.IRBuilder(block)
         return BaseVisitor(module=module, builder=builder, user_globals={})
+
+    def test_enum_tag_only_warns_on_store_with_payload_variants(self):
+        from pythoc import linear, refined, void
+        from pythoc.builtin_entities.enum import _create_enum_type
+        from pythoc.logger import logger
+
+        visitor = self._make_runtime_visitor()
+        node = ast.parse('item[0] = 1').body[0].targets[0]
+        cases = ((None, 0), (void, 0), (i32, 1), (linear, 1),
+                 (refined[i32, 'nonzero'], 1))
+        for payload, expected in cases:
+            with self.subTest(payload=payload), patch.object(logger, 'warning') as warning:
+                choice = _create_enum_type(
+                    [('Empty', None, 0), ('Other', payload, 1)], i32, node=None)
+                llvm_type = choice.get_llvm_type(visitor.module.context)
+                place = visitor.builder.alloca(llvm_type)
+                item = wrap_value(place, kind='address', address=place,
+                                  type_hint=choice)
+                tag = visitor.value_dispatcher.handle_subscript(
+                    item, wrap_python_constant(0), node)
+                visitor.read_rvalue(tag)
+                warning.assert_not_called()
+                value = ir.Constant(ir.IntType(32), 1)
+                tag.as_lvalue(node).store(visitor.builder, value, node=node)
+                self.assertEqual(warning.call_count, expected)
 
     def test_handle_compare_runtime_path_returns_bool_value(self):
         visitor = self._make_runtime_visitor()

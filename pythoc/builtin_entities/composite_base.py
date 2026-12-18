@@ -76,27 +76,6 @@ class CompositeType(BuiltinType):
         return value_ptr
     
     @classmethod
-    def _gep_and_load(cls, visitor, ptr, index: int, field_type):
-        """Common GEP + load pattern for struct-like field access
-        
-        Args:
-            visitor: AST visitor instance
-            ptr: Pointer to the composite value
-            index: Field index (integer constant)
-            field_type: PC type of the field
-            
-        Returns:
-            ValueRef with loaded value and address for lvalue support
-        """
-        from ..valueref import wrap_value
-        
-        zero = ir.Constant(ir.IntType(32), 0)
-        idx = ir.Constant(ir.IntType(32), index)
-        field_ptr = visitor.builder.gep(ptr, [zero, idx], inbounds=True)
-        
-        return wrap_value(field_ptr, kind="address", type_hint=field_type, address=field_ptr)
-    
-    @classmethod
     def _create_undef_constructor(cls, visitor, args, node):
         """Common undefined value constructor: Type()
         
@@ -239,7 +218,7 @@ class CompositeType(BuiltinType):
         Raises:
             IndexError: If index is out of range
         """
-        if cls._field_types is None or index >= len(cls._field_types):
+        if cls._field_types is None or not 0 <= index < len(cls._field_types):
             logger.error(f"{cls.get_name()} field index {index} out of range", node=node, exc_type=IndexError)
         from ..type_resolver import TypeResolver
         return TypeResolver.resolve_type(cls._field_types[index], cls._type_namespace, freeze=True)

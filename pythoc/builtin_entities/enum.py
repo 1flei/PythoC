@@ -205,6 +205,10 @@ class EnumType(CompositeType):
         return True
 
     @classmethod
+    def _has_payload(cls):
+        return any(item not in (None, void) for item in cls._variant_types)
+
+    @classmethod
     def get_variants(cls):
         """Return declaration-order (name, payload type, tag) metadata."""
         return tuple((name, payload, cls._tag_values[name])
@@ -410,6 +414,29 @@ class EnumType(CompositeType):
                     node=node, exc_type=AttributeError)
     
     @classmethod
+    def _project_field(cls, visitor, base, index, node):
+        from llvmlite import ir
+        from ..ir_helpers import propagate_qualifiers
+
+        field_type = cls._get_field_type(index, node)
+        address = cls._get_value_address(visitor, base)
+        indices = [ir.Constant(ir.IntType(32), i) for i in (0, index)]
+        field = visitor.builder.gep(address, indices, inbounds=True)
+        result = wrap_value(field, kind='address', address=field,
+                            type_hint=propagate_qualifiers(base.type_hint, field_type))
+        if cls._has_payload():
+            result.enum_field = cls._field_names[index]
+        return result
+
+    @classmethod
+    def _project_variant(cls, visitor, base, variant_index, node):
+        """Project the payload selected by a constructor pattern."""
+        from ..literal_protocol import project_subscript
+
+        payload = cls._project_field(visitor, base, 1, node)
+        return project_subscript(visitor, payload, variant_index, node)
+
+    @classmethod
     def handle_subscript(cls, visitor, base, index, node):
         """Handle enum[...] type subscript or value subscript
         
@@ -419,23 +446,14 @@ class EnumType(CompositeType):
         
         2. Value subscript (index!=None): Access enum fields by index
            Example: enum_val[0] -> tag, enum_val[1] -> payload
-           This delegates to CompositeType's subscript logic.
         """
         import ast
         from ..valueref import wrap_value
         
-        # Value subscript: delegate to CompositeType (access by field index)
         if index is not None:
-            cls._setup_field_types()
-            # Extract constant index from pre-evaluated index ValueRef
             index_val = extract_constant_index(index, node, "enum subscript")
-            return cls._gep_and_load(
-                visitor,
-                cls._get_value_address(visitor, base),
-                index_val,
-                cls._get_field_type(index_val, node)
-            )
-        
+            return cls._project_field(visitor, base, index_val, node)
+
         # Type subscript: enum[Variant1, Variant2: Type2, ...]
         if index is None:
             slice_node = node.slice

@@ -19,7 +19,7 @@ import ast
 from .literal_protocol import get_unpack_field_types
 from .logger import logger
 from .schema_protocol import (
-    get_schema_field_names, get_schema_field_types, is_schema_type,
+    get_schema_field_names, get_schema_field_types, is_linear_schema_type, is_schema_type,
 )
 
 
@@ -617,43 +617,88 @@ def _case_alternatives(pattern, multi_subject):
         yield pattern.sub_patterns if multi_subject else [pattern]
 
 
-def _check_linear_variant_exhaustiveness(node, subject_types, patterns):
-    from .schema_protocol import is_linear_schema_type
-    for index, subject_type in enumerate(subject_types):
-        if not getattr(subject_type, '_is_enum', False):
+def _check_linear_bindings(pattern, node, owners=0):
+    """Each linear field needs one owner along its path through the pattern."""
+    if not is_linear_schema_type(pattern.type_info):
+        return
+    node = pattern.ast_node or node
+    if not pattern.pointer_capture:
+        owners += len(pattern.bindings)
+    if owners > 1:
+        logger.error('Cannot bind a linear payload more than once',
+                     node=node, exc_type=ValueError)
+    if pattern.is_wildcard() and not owners:
+        logger.error('Match must bind the linear payload or its owner',
+                     node=node, exc_type=ValueError)
+    for child in pattern.sub_patterns or pattern.alternatives:
+        _check_linear_bindings(child, node, owners)
+
+
+def _covers_literal(pattern, value):
+    if pattern.kind == PatternKind.OR:
+        return any(_covers_literal(alt, value) for alt in pattern.alternatives)
+    return pattern.is_wildcard() or (
+        pattern.kind == PatternKind.LITERAL and value is not None and pattern.value == value)
+
+
+def _covers_row(matrix, patterns):
+    """Restrict previous cases to the candidate's fixed fields before checking coverage."""
+    for index, pattern in enumerate(patterns):
+        if pattern.is_wildcard():
             continue
-        linear = {subject_type._tag_values[name]
-                  for name, ty in zip(subject_type._variant_names,
-                                      subject_type._variant_types)
-                  if ty is not None and is_linear_schema_type(ty)}
-        if not linear:
-            continue
-        matched, has_wildcard = set(), False
-        for case, pattern in zip(node.cases, patterns):
-            for row in _case_alternatives(pattern, len(subject_types) > 1):
-                item = row[index]
-                alternatives = (item.alternatives if item.kind == PatternKind.OR
-                                else [item])
-                for alternative in alternatives:
-                    has_wildcard |= alternative.is_wildcard()
-                    if case.guard is None and alternative.kind == PatternKind.CONSTRUCTOR:
-                        matched.add(alternative.constructor_tag)
-        if has_wildcard and linear - matched:
-            names = [name for name, tag in subject_type._tag_values.items()
-                     if tag in linear - matched]
-            logger.error(
-                'Match with wildcard does not explicitly handle linear variants: '
-                + ', '.join(names) + '. Linear payloads must be explicitly matched '
-                'and consumed.', node=node, exc_type=ValueError)
+        if pattern.kind == PatternKind.OR:
+            return all(_covers_row(matrix, [*patterns[:index], alt, *patterns[index + 1:]])
+                       for alt in pattern.alternatives)
+
+        # Specialization operates on the first column.
+        def first(items):
+            return [items[index], *items[:index], *items[index + 1:]]
+
+        columns = first(matrix.column_types)
+        rows = [PatternRow(first(row.patterns), row.has_guard, row.original_case)
+                for row in matrix.rows]
+        rest = first(patterns)[1:]
+        if pattern.kind == PatternKind.LITERAL:
+            rows = [PatternRow(row.patterns[1:], row.has_guard, row.original_case)
+                    for row in rows if _covers_literal(row.patterns[0], pattern.value)]
+            return _covers_row(PatternMatrix(rows, columns[1:]), rest)
+
+        selected = specialize(PatternMatrix(rows, columns), columns[0], pattern.constructor_tag)
+        return _covers_row(selected, pattern.sub_patterns + rest)
+    return is_exhaustive(matrix)[0]
+
+
+def _check_linear_patterns(matrix):
+    previous = PatternMatrix([], matrix.column_types)
+    for row in matrix.rows:
+        for index, item in enumerate(row.patterns):
+            subject = matrix.column_types[index]
+            if not (item.is_wildcard() and getattr(subject, '_is_enum', False)):
+                _check_linear_bindings(item, row.original_case)
+                continue
+            # A fallback may ignore a variant only if earlier cases already
+            # handled it for every combination matched by this row.
+            for name, payload in zip(subject._variant_names, subject._variant_types):
+                if payload is None or not is_linear_schema_type(payload):
+                    continue
+                candidate = row.patterns.copy()
+                candidate[index] = NormalizedPattern.constructor(
+                    subject._tag_values[name], name,
+                    [NormalizedPattern.wildcard(payload)], subject)
+                if not _covers_row(previous, candidate):
+                    logger.error(f'Wildcard can discard linear variant {name}',
+                                 node=item.ast_node or row.original_case, exc_type=ValueError)
+        previous.rows.append(row)
 
 
 def check_match_exhaustiveness(node, subject_types, patterns):
     """Check coverage of the same resolved patterns consumed by codegen."""
-    _check_linear_variant_exhaustiveness(node, subject_types, patterns)
     rows = [PatternRow(row, case.guard is not None, case)
             for case, pattern in zip(node.cases, patterns)
             for row in _case_alternatives(pattern, len(subject_types) > 1)]
-    exhaustive, uncovered = is_exhaustive(PatternMatrix(rows, subject_types))
+    matrix = PatternMatrix(rows, subject_types)
+    _check_linear_patterns(matrix)
+    exhaustive, uncovered = is_exhaustive(matrix)
     if not exhaustive:
         message = 'Non-exhaustive match statement.'
         if uncovered:

@@ -1309,7 +1309,7 @@ def test_error_non_linear_variant_not_consumed():
         r = Resource(Resource.Closed, 42)
         # Closed is non-linear payload, but the enum type is linear.
         # Must still consume it via match/return/move.
-        return r[1]
+        return r[0]
 
     return _compile_bad_function('bad_non_linear_not_consumed', bad)
 
@@ -1457,7 +1457,7 @@ def test_error_enum_created_in_loop_not_consumed():
 def test_error_return_nonlinear_payload_directly():
     def bad() -> i32:
         r = Resource(Resource.Closed, 42)
-        return r[1]
+        return r[1][1]
 
     return _compile_bad_function('bad_return_nonlinear_payload_directly', bad)
 
@@ -1703,7 +1703,45 @@ def test_error_read_result_data_not_consumed():
 # Test runner
 # =============================================================================
 
+@compile
+def match_whole_owner() -> i32:
+    r = Resource(Resource.Open, linear())
+    match r:
+        case Resource.Open as owner:
+            match owner:
+                case (Resource.Open, token):
+                    consume(token)
+                    return 1
+                case _:
+                    return 0
+        case _:
+            return 0
+
+
+@compile
+def match_by_flag(flag: i32) -> i32:
+    r = Resource(Resource.Open, linear())
+    match flag, r:
+        case 1, (Resource.Open, token):
+            consume(token)
+            return 1
+        case 1, _:
+            return -1
+        case _, (Resource.Open, token):
+            consume(token)
+            return 2
+        case _, _:
+            return -2
+
+
 class TestEnumLinearValid(unittest.TestCase):
+    def test_wildcard_after_matching_flag_and_variant(self):
+        self.assertEqual(match_by_flag(1), 1)
+        self.assertEqual(match_by_flag(0), 2)
+
+    def test_whole_owner_and_remaining_wildcard(self):
+        self.assertEqual(match_whole_owner(), 1)
+
     def test_basic(self):
         self.assertEqual(test_basic_enum_linear(), 1)
 
@@ -1940,6 +1978,70 @@ class TestEnumLinearValid(unittest.TestCase):
 
 
 class TestEnumLinearErrors(unittest.TestCase):
+    def test_tag_only_cannot_drop_linear_payload(self):
+        def bad() -> i32:
+            r = Resource(Resource.Open, linear())
+            match r:
+                case Resource.Open:
+                    return 1
+                case Resource.Closed:
+                    return 0
+
+        failed, message = _compile_bad_function('bad_tag_only', bad)
+        self.assertTrue(failed, message)
+        self.assertIn('linear payload', message)
+
+    def test_wildcard_cannot_drop_nested_linear_field(self):
+        def bad() -> i32:
+            handle: FileHandle
+            handle.fd = 3
+            handle.token = linear()
+            r = ResourceWithStruct(ResourceWithStruct.Open, handle)
+            match r:
+                case (ResourceWithStruct.Open, FileHandle(fd, _)):
+                    return fd
+                case ResourceWithStruct.Closed:
+                    return 0
+
+        failed, message = _compile_bad_function('bad_nested_wildcard', bad)
+        self.assertTrue(failed, message)
+        self.assertIn('linear payload', message)
+
+    def test_guarded_wildcard_cannot_skip_later_linear_case(self):
+        def bad(skip: i32) -> i32:
+            r = Resource(Resource.Open, linear())
+            match r:
+                case _ if skip:
+                    return 0
+                case (Resource.Open, token):
+                    consume(token)
+                    return 1
+                case Resource.Closed:
+                    return 0
+
+        failed, message = _compile_bad_function('bad_early_wildcard', bad)
+        self.assertTrue(failed, message)
+        self.assertIn('linear variant', message)
+
+    def test_cannot_own_both_enum_and_payload(self):
+        def bad() -> i32:
+            r = Resource(Resource.Open, linear())
+            match r:
+                case (Resource.Open, token) as other:
+                    consume(token)
+                    match other:
+                        case (Resource.Open, again):
+                            consume(again)
+                            return 1
+                        case Resource.Closed:
+                            return 0
+                case Resource.Closed:
+                    return 0
+
+        failed, message = _compile_bad_function('bad_duplicate_capture', bad)
+        self.assertTrue(failed, message)
+        self.assertIn('linear payload', message)
+
     def test_payload_not_consumed(self):
         passed, msg = test_error_payload_not_consumed()
         self.assertTrue(passed, msg)
@@ -1955,6 +2057,7 @@ class TestEnumLinearErrors(unittest.TestCase):
     def test_non_linear_variant_not_consumed(self):
         passed, msg = test_error_non_linear_variant_not_consumed()
         self.assertTrue(passed, msg)
+        self.assertIn("not consumed", msg)
 
     def test_consume_payload_twice(self):
         passed, msg = test_error_consume_payload_twice()
@@ -1999,6 +2102,7 @@ class TestEnumLinearErrors(unittest.TestCase):
     def test_return_nonlinear_payload_directly(self):
         passed, msg = test_error_return_nonlinear_payload_directly()
         self.assertTrue(passed, msg)
+        self.assertIn("not consumed", msg)
 
     def test_filehandle_token_not_consumed(self):
         passed, msg = test_error_filehandle_token_not_consumed()

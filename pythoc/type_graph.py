@@ -68,6 +68,16 @@ def _is_union(pc_type):
     return isinstance(pc_type, type) and issubclass(pc_type, UnionType)
 
 
+def function_contract(pc_type):
+    """Call requirements shared by type identity and callback conversion."""
+    flags = tuple(bool(getattr(pc_type, name, False)) for name in (
+        'has_varargs', 'has_llvm_varargs', 'has_kwargs'))
+    contract = (flags, pc_type.calling_convention)
+    if pc_type._native_abi is not None:
+        contract += (pc_type._native_abi.identity,)
+    return contract
+
+
 def _shape(pc_type):
     """Describe semantic constructors and whether their edges store a value."""
     if pc_type is None:
@@ -91,13 +101,8 @@ def _shape(pc_type):
     if params is None and getattr(pc_type, '_is_function_type', False):
         return ('leaf', leaf_key(pc_type)), ()
     if params is not None:
-        flags = tuple(bool(getattr(pc_type, name, False)) for name in (
-            'has_varargs', 'has_llvm_varargs', 'has_kwargs'))
-        names = pc_type._get_parameter_names()
         components = (*params, pc_type.return_type)
-        head = ('function', names, flags, pc_type.calling_convention)
-        if pc_type._native_abi is not None:
-            head += (pc_type._native_abi.identity,)
+        head = ('function', pc_type._get_parameter_names(), *function_contract(pc_type))
         return head, tuple((t, False) for t in components)
     if getattr(pc_type, '_is_pointer', False):
         pointee = getattr(pc_type, 'pointee_type', None)

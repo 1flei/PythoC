@@ -607,9 +607,7 @@ def enum_constructor_payload(target, args, context=None):
     Enums without payloads support integral casts, including runtime C enum
     discriminants. Tagged unions require a known declared variant.
     """
-    from .builtin_entities.types import void
-    if len(args) == 1 and all(item in (None, void)
-                              for item in target._variant_types):
+    if len(args) == 1 and not target._has_payload():
         return _literal_item_relation(args[0], target._tag_type,
                                       'implicit', context), None
     if not _literal_relation(tuple(args), target, 'implicit', context):
@@ -766,8 +764,7 @@ def can_zero_initialize(target, _active=None):
     if dimensions is not None:
         return math.prod(dimensions) == 0 or can_zero_initialize(target.element_type, active)
     if getattr(target, '_is_enum', False):
-        payloads = target._variant_types
-        if all(item in (None, void) for item in payloads):
+        if not target._has_payload():
             return True
         found, payload = _enum_payload(target, 0)
         return found and (payload in (None, void) or can_zero_initialize(payload, active))
@@ -916,7 +913,8 @@ def format_type(pc_type, parents=()):
             if getattr(pc_type, flag, False):
                 items.append(label)
         items.append(format_type(pc_type.return_type, chain))
-        return f'func[{", ".join(items)}] ({pc_type.calling_convention})'
+        abi = pc_type._native_abi or pc_type.calling_convention
+        return f'func[{", ".join(items)}] ({abi})'
     if getattr(pc_type, '_is_function_type', False):
         return 'func'
     if getattr(pc_type, '_is_pointer', False):
@@ -1211,9 +1209,8 @@ def can_convert(source, target, *, mode='implicit', value=None, context=None, _s
                     and strip_qualifiers(getattr(target, 'pointee_type', None)) in (None, void))
         if len(source_func) != len(target_func):
             return False
-        flags = ('has_varargs', 'has_llvm_varargs', 'has_kwargs')
-        return (source.calling_convention == target.calling_convention
-                and all(bool(getattr(source, flag, False)) == bool(getattr(target, flag, False)) for flag in flags)
+        from .type_graph import function_contract
+        return (function_contract(source) == function_contract(target)
                 and all(same_type(a, b, resolver=context) for a, b in zip(source_func, target_func))
                 and same_type(source.return_type, target.return_type, resolver=context))
 

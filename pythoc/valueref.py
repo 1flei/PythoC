@@ -79,6 +79,7 @@ class ValueRef:
     linear_path: Optional[tuple]  # Index path for linear tracking
     linear_owner_id: Optional[int]
     _storage: AnyType
+    enum_field: Optional[str] = None
 
     __slots__ = (
         '_kind', 'value', 'type_hint', '_address', 'source_node', 'var_name',
@@ -261,10 +262,16 @@ class ValueRef:
     def store(self, builder, value, *, node=None):
         """Store through either addressable or projected field storage."""
         if self.has_storage():
-            return self._storage.store(value, node=node)
-        from .ir_helpers import safe_store
-        return safe_store(builder, value, self.require_place(), self.type_hint,
-                          node=node)
+            result = self._storage.store(value, node=node)
+        else:
+            from .ir_helpers import safe_store
+            result = safe_store(builder, value, self.require_place(), self.type_hint,
+                                node=node)
+        if self.enum_field is not None:
+            logger.warning(
+                f"Direct write to enum {self.enum_field} is unchecked. "
+                "You must ensure the tag and payload remain consistent.", node=node)
+        return result
 
     def get_place(self) -> Optional[ir.Value]:
         """Get the backend place pointer/value used for lvalue operations."""

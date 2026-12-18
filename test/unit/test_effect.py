@@ -46,6 +46,18 @@ class MockAllocator:
 class TestEffectNamespace(unittest.TestCase):
     """Test EffectNamespace class"""
 
+    def test_provider_property_is_read_once_per_access(self):
+        values = iter([None, 42])
+
+        class Provider:
+            @property
+            def value(self):
+                return next(values)
+
+        namespace = EffectNamespace('provider', Provider())
+        self.assertIsNone(namespace.value)
+        self.assertEqual(namespace.value, 42)
+
     def test_suffix_is_the_import_label_of_the_named_override(self):
         from types import SimpleNamespace
         from pythoc.utils.naming import normalize_suffix

@@ -661,10 +661,19 @@ class ValueRefDispatcher:
             exc_type=TypeError,
         )
 
+    @staticmethod
+    def _project_member(base, member):
+        # Nested fields share the enum storage. Loading a pointer in
+        # prepare_protocol_base ends the projection at the pointer itself.
+        if base.enum_field is not None and member.enum_field is None:
+            member.enum_field = base.enum_field
+        return member
+
     def handle_attribute(self, base: ValueRef, attr_name: str, node: ast.AST) -> ValueRef:
         """Dispatch an attribute lookup through the attribute protocol."""
         base, attribute_protocol = self._resolve_attribute_protocol(base, attr_name, node)
-        return attribute_protocol.handle_attribute(self.visitor, base, attr_name, node)
+        member = attribute_protocol.handle_attribute(self.visitor, base, attr_name, node)
+        return self._project_member(base, member)
 
     def _resolve_subscript_protocol(self, base: ValueRef, node: ast.Subscript):
         base = self._require_valueref(base, context="subscript base", node=node.value)
@@ -700,9 +709,11 @@ class ValueRefDispatcher:
             index = materialize_constant_carrier(index, constants)
         else:
             index = index_expression()
-        return protocol.handle_subscript(self.visitor, base, index, node)
+        member = protocol.handle_subscript(self.visitor, base, index, node)
+        return self._project_member(base, member)
 
     def handle_subscript(self, base: ValueRef, index: ValueRef, node: ast.Subscript) -> ValueRef:
         """Dispatch a subscript through the subscript protocol."""
         base, subscript_protocol = self._resolve_subscript_protocol(base, node)
-        return subscript_protocol.handle_subscript(self.visitor, base, index, node)
+        member = subscript_protocol.handle_subscript(self.visitor, base, index, node)
+        return self._project_member(base, member)
