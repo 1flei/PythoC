@@ -292,7 +292,6 @@ class YieldExitRule(ExitPointRule):
         loop_var: ast.expr,
         loop_body: List[ast.stmt],
         return_type_annotation: Optional[ast.expr] = None,
-        after_else_label: Optional[str] = None,
         *, state_machine: bool = False,
     ):
         """
@@ -300,7 +299,6 @@ class YieldExitRule(ExitPointRule):
             loop_var: Loop variable target (Name or Tuple AST node)
             loop_body: Statements in the for loop body
             return_type_annotation: Return type annotation from function (optional)
-            after_else_label: Label name for after-else (if loop body has break)
         """
         self.loop_var = loop_var
         self.loop_bindings = tuple(iter_unpack_leaves(self.loop_var))
@@ -311,7 +309,7 @@ class YieldExitRule(ExitPointRule):
                              node=target, exc_type=SyntaxError)
         self.loop_body = loop_body
         self.return_type_annotation = return_type_annotation
-        self.after_else_label = after_else_label
+        self.loop_exits = LoopExits()
         self.scoped = not state_machine
         self.exit_label = None
         self.names = ExpansionNames()
@@ -380,13 +378,7 @@ class YieldExitRule(ExitPointRule):
         # Prepare target — works for both Name and Tuple (store position)
         target = copy.deepcopy(self.loop_var) if has_value else "_unused"
 
-        # Prepare loop body (transform break/continue if needed)
-        loop_body = copy_loop_body(self.loop_body, self.names)
-        if self.after_else_label:
-            loop_body = [
-                _transform_break_continue_scoped(stmt, self.after_else_label, yield_label)
-                for stmt in loop_body
-            ]
+        loop_body = self.loop_exits.copy_body(self.loop_body, self.names, yield_label)
 
         if has_value:
             annotation = self.return_type_annotation
@@ -444,99 +436,40 @@ class VariableRenamer(ScopedVariableRenamer):
     Only renames Name nodes, preserves everything else
     """
 
-def _has_break_or_continue(body: List[ast.stmt]) -> bool:
-    """Check if body contains any break or continue statement
 
-    Only checks at the current loop level - does NOT recurse into nested loops.
+class LoopExits(ast.NodeTransformer):
+    """Lower exits of one expanded loop across all copies of its body."""
 
-    Args:
-        body: List of AST statements
+    def __init__(self):
+        self.break_target = None
 
-    Returns:
-        True if body contains break or continue that would affect current loop
-    """
-    for stmt in body:
-        if isinstance(stmt, (ast.Break, ast.Continue)):
-            return True
-        # Recursively check control flow statements, but NOT nested loops
-        if isinstance(stmt, ast.If):
-            if _has_break_or_continue(stmt.body) or _has_break_or_continue(stmt.orelse):
-                return True
-        elif isinstance(stmt, ast.With):
-            if _has_break_or_continue(stmt.body):
-                return True
-        elif isinstance(stmt, ast.Try):
-            if (_has_break_or_continue(stmt.body) or
-                _has_break_or_continue(stmt.orelse) or
-                _has_break_or_continue(stmt.finalbody)):
-                return True
-            for handler in stmt.handlers:
-                if _has_break_or_continue(handler.body):
-                    return True
-        elif isinstance(stmt, ast.Match):
-            for case in stmt.cases:
-                if _has_break_or_continue(case.body):
-                    return True
-        # Do NOT recurse into For/While - break/continue inside nested loop
-        # doesn't affect the outer loop
-    return False
+    def copy_body(self, statements, names, iteration_label):
+        body = copy_loop_body(statements, names)
+        if iteration_label is None:
+            # Suspended producers retain the original control flow.
+            return body
+        self.names = names
+        self.iteration_label = iteration_label
+        return [self.visit(stmt) for stmt in body]
 
+    def visit_For(self, node):
+        # A nested loop owns its body. Its else runs after that loop has exited.
+        node.orelse = [self.visit(stmt) for stmt in node.orelse]
+        return node
 
-def _transform_break_continue_scoped(stmt: ast.stmt, after_else_label: str, yield_label: str) -> ast.stmt:
-    """Transform break/continue statements in loop body for yield expansion using scoped labels
+    visit_While = visit_For
 
-    Transforms:
-        break    -->  goto_begin(after_else_label)  (skip all remaining yields and else)
-        continue -->  goto_end(yield_label)         (exit current yield scope)
+    def visit_FunctionDef(self, node):
+        return node
 
-    Args:
-        stmt: AST statement to transform
-        after_else_label: Label name for after-else (break target)
-        yield_label: Label name for current yield scope (continue target)
+    visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
 
-    Returns:
-        Transformed statement
-    """
-    transformer = _BreakContinueTransformer(after_else_label, yield_label)
-    return transformer.visit(stmt)
+    def visit_Break(self, node):
+        if self.break_target is None:
+            self.break_target = self.names.fresh('_for_after_else')
+        jump = _goto_begin(ast.Constant(value=self.break_target)).stmt
+        return copy_ast_location(jump, node)
 
-
-class _BreakContinueTransformer(ast.NodeTransformer):
-    """Transform break/continue for yield expansion using scoped labels."""
-
-    def __init__(self, after_else_label: str, yield_label: str, use_scoped: bool = True):
-        self.after_else_label = after_else_label
-        self.yield_label = yield_label
-        self.loop_depth = 0  # Track nested loop depth
-
-    def visit_For(self, node: ast.For) -> ast.For:
-        """Don't transform break/continue inside nested for loops"""
-        self.loop_depth += 1
-        result = self.generic_visit(node)
-        self.loop_depth -= 1
-        return result
-
-    def visit_While(self, node: ast.While) -> ast.While:
-        """Don't transform break/continue inside nested while loops"""
-        self.loop_depth += 1
-        result = self.generic_visit(node)
-        self.loop_depth -= 1
-        return result
-
-    def visit_Break(self, node: ast.Break) -> ast.stmt:
-        """Transform break to skip all remaining code
-
-        Uses goto_begin(after_else_label) - forward sibling jump
-        """
-        if self.loop_depth > 0:
-            return node
-        return _goto_begin(ast.Constant(value=self.after_else_label)).stmt
-
-    def visit_Continue(self, node: ast.Continue) -> ast.stmt:
-        """Transform continue to skip to next yield
-
-        Uses goto_end(yield_label) - exit current yield scope
-        """
-        if self.loop_depth > 0:
-            return node
-        return _goto_end(_yield_label_operand(self.yield_label, definition=False)).stmt
+    def visit_Continue(self, node):
+        target = _yield_label_operand(self.iteration_label, definition=False)
+        return copy_ast_location(_goto_end(target).stmt, node)

@@ -8,10 +8,9 @@ This is a simple forwarding layer with minimal logic.
 """
 
 import ast
-import copy
 
 from .scope_analyzer import ScopeContext, build_caller_context
-from .exit_rules import YieldExitRule, _has_break_or_continue
+from .exit_rules import YieldExitRule
 from .kernel import ReturnValueChecker
 
 
@@ -74,27 +73,18 @@ class YieldInlineAdapter:
         if hasattr(func_ast, 'returns') and func_ast.returns:
             return_type_annotation = func_ast.returns
 
-        # Check if loop body has break/continue - need special handling
-        loop_body = copy.deepcopy(for_node.body)
-        body_has_break_or_continue = _has_break_or_continue(loop_body)
-
-        # Generate unique label for after-else (used by break to skip else)
-        from ..utils.id_generator import get_next_id
         from .names import visitor_expansion_names
         names = visitor_expansion_names(self.visitor)
         names.reserve_ast(func_ast, for_node)
         from .definition_bindings import bind_consumer_globals
         loop_body, consumer_globals = bind_consumer_globals(
-            self.visitor, loop_body, loop_var)
-        after_else_label = (names.fresh(f"_for_after_else_{get_next_id()}")
-                            if body_has_break_or_continue else None)
+            self.visitor, for_node.body, loop_var)
 
         # Create exit rule for yield transformation with type annotation
         exit_rule = YieldExitRule(
             loop_var=loop_var,
             loop_body=loop_body,
             return_type_annotation=return_type_annotation,
-            after_else_label=after_else_label,
         )
         # A previous loop inferred its own target type. Only user bindings
         # constrain the type of a subsequent loop with the same target.
@@ -137,7 +127,7 @@ class YieldInlineAdapter:
         inline_result.required_globals.update(consumer_globals)
 
         # Return InlineResult and labels for caller to own lifecycle
-        return inline_result, after_else_label
+        return inline_result, exit_rule.loop_exits.break_target
     
     def _build_caller_context(self) -> ScopeContext:
         """

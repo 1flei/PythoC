@@ -7,49 +7,6 @@ from ..logger import logger
 from ..scope_manager import ScopeType
 
 
-def _has_break_in_body(body: list) -> bool:
-    """Check if body contains any break statement (at any nesting level)
-    
-    This is used to optimize for-else: if there's no break in the loop body,
-    the else clause is guaranteed to execute, so we don't need break_flag check.
-    
-    Note: We only check for break at the top level of the for loop. Break inside
-    nested loops doesn't affect the outer for-else.
-    
-    Args:
-        body: List of AST statements (loop body)
-        
-    Returns:
-        True if body contains a break that would exit the current loop
-    """
-    for stmt in body:
-        if isinstance(stmt, ast.Break):
-            return True
-        # Recursively check control flow statements, but NOT nested loops
-        # (break in nested loop doesn't affect outer loop)
-        if isinstance(stmt, ast.If):
-            if _has_break_in_body(stmt.body) or _has_break_in_body(stmt.orelse):
-                return True
-        elif isinstance(stmt, ast.With):
-            if _has_break_in_body(stmt.body):
-                return True
-        elif isinstance(stmt, ast.Try):
-            if (_has_break_in_body(stmt.body) or 
-                _has_break_in_body(stmt.orelse) or
-                _has_break_in_body(stmt.finalbody)):
-                return True
-            for handler in stmt.handlers:
-                if _has_break_in_body(handler.body):
-                    return True
-        elif isinstance(stmt, ast.Match):
-            for case in stmt.cases:
-                if _has_break_in_body(case.body):
-                    return True
-        # Note: We do NOT recurse into For/While - break inside nested loop
-        # doesn't break the outer loop
-    return False
-
-
 class LoopsMixin:
     """Mixin for loop statements: for, while"""
 
@@ -103,7 +60,7 @@ class LoopsMixin:
         value = self.visit_expression(node.test)
         is_constant_true = value.is_python_value() and bool(value.get_python_value())
         if value.is_python_value() and not is_constant_true:
-            self._visit_stmt_list(node.orelse, add_to_cfg=True)
+            self._visit_loop_else(node)
             if not cf.is_terminated():
                 cf.branch(loop_exit)
             cf.position_at_end(loop_exit)
@@ -137,7 +94,7 @@ class LoopsMixin:
         # -- Post-loop --
         if has_else:
             cf.position_at_end(else_block)
-            self._visit_stmt_list(node.orelse, add_to_cfg=True)
+            self._visit_loop_else(node)
             if not cf.is_terminated():
                 cf.branch(loop_exit)
 
@@ -244,12 +201,11 @@ class LoopsMixin:
         - else does NOT execute when break is used
 
         Scoped label approach:
-        - break in loop body -> goto_begin("_for_after_else_{id}")
+        - break in loop body -> goto_begin("_for_after_else")
         - continue in loop body -> goto_end("_yield_{id}")
-        - After all yields and else, place with label("_for_after_else_{id}"): pass
+        - After all yields and else, place with label("_for_after_else"): pass
         """
         from .._inline.yield_adapter import YieldInlineAdapter
-        from .._inline.kernel import inline_globals_scope
 
         adapter = YieldInlineAdapter(self)
         inline_info = iter_val._yield_inline_info
@@ -291,23 +247,27 @@ class LoopsMixin:
                 node=node, exc_type=TypeError
             )
 
+        self._visit_expanded_for(node, inline_result, after_else_label)
+
+    def _visit_loop_else(self, node):
+        if node.orelse:
+            with self.scope_manager.scope(ScopeType.IF, self._get_cf_builder(), node=node):
+                self._visit_stmt_list(node.orelse)
+
+    def _visit_expanded_for(self, node, inline_result, break_target):
+        from .._inline.exit_rules import _empty_label_block
+        from .._inline.kernel import inline_globals_scope
+
         with inline_globals_scope(self, inline_result):
-            # Visit each inlined statement
-            self._visit_stmt_list(inline_result.stmts, add_to_cfg=True)
+            self._visit_stmt_list(inline_result.stmts)
 
-            # Execute else clause if present (only reached if no break occurred)
-            if node.orelse:
-                self._visit_stmt_list(node.orelse, add_to_cfg=True)
-
-            # Place the after_else label as a scoped label (break jumps here to skip else)
-            if after_else_label:
-                from .._inline.exit_rules import _empty_label_block
-                label_stmt = _empty_label_block(
-                    ast.Constant(value=after_else_label)
-                ).stmt
-                ast.copy_location(label_stmt, node)
-                ast.fix_missing_locations(label_stmt)
-                self._visit_stmt_list([label_stmt])
+        # The else clause belongs to the caller, outside the producer's bindings.
+        self._visit_loop_else(node)
+        if break_target:
+            label = _empty_label_block(ast.Constant(value=break_target)).stmt
+            ast.copy_location(label, node)
+            ast.fix_missing_locations(label)
+            self._visit_stmt_list([label])
 
     def _record_inline_source_dependency(self, func_obj):
         """Record a source-embed dependency on an inlined generator's file.
@@ -369,7 +329,7 @@ class LoopsMixin:
                 defer(cleanup)
                 body
             else_body
-            with label("_const_loop_exit_N"):
+            with label("_for_after_else"):
                 pass
 
         Each iteration is a separate scope (via label), so:
@@ -378,9 +338,7 @@ class LoopsMixin:
         - continue transforms to goto_end(iter_label)
         """
         from .._inline.constant_loop_adapter import ConstantLoopAdapter
-        from .._inline.kernel import InlineResult, inline_globals_scope
-
-        cf = self._get_cf_builder()
+        from .._inline.kernel import InlineResult
 
         # Use AST transformation
         adapter = ConstantLoopAdapter(self)
@@ -400,8 +358,5 @@ class LoopsMixin:
             ast.copy_location(stmt, node)
             ast.fix_missing_locations(stmt)
 
-        # Use shared merge/restore lifecycle via inline_globals_scope
         inline_result = InlineResult(stmts=result.stmts, required_globals=result.required_globals)
-        with inline_globals_scope(self, inline_result):
-            # Visit the transformed statements
-            self._visit_stmt_list(result.stmts, add_to_cfg=True)
+        self._visit_expanded_for(node, inline_result, result.exit_label)

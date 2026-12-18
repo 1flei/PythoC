@@ -143,15 +143,14 @@ class ValueRefDispatcher:
         except TypeError as error:
             logger.error(error, node=node)
 
-    def _resolve_callable_protocol(
+    def handle_call(
         self,
         func_ref: ValueRef,
-        *,
-        name: Optional[str] = None,
-        node: Optional[ast.AST] = None,
-    ):
+        args: Sequence[ValueRef],
+        node: ast.Call,
+    ) -> ValueRef:
+        """Dispatch the already evaluated callee and arguments."""
         func_ref = self._require_valueref(func_ref, context="call target", node=node)
-        func_ref = self.read_rvalue(func_ref, name=name)
         callable_protocol = getattr(func_ref, "type_hint", None)
         handle_call = getattr(callable_protocol, "handle_call", None)
         if not callable(handle_call):
@@ -160,22 +159,6 @@ class ValueRefDispatcher:
                 node=node,
                 exc_type=TypeError,
             )
-        return func_ref, callable_protocol
-
-    def handle_call(
-        self,
-        func_ref: ValueRef,
-        args: Sequence[ValueRef],
-        node: ast.Call,
-        *,
-        name: Optional[str] = None,
-    ) -> ValueRef:
-        """Dispatch a call; handlers may return a value or an expression Fragment."""
-        func_ref, callable_protocol = self._resolve_callable_protocol(
-            func_ref,
-            name=name,
-            node=node,
-        )
 
         defer_linear = getattr(callable_protocol, "defer_linear_transfer", False)
         if not defer_linear:
@@ -698,6 +681,9 @@ class ValueRefDispatcher:
         )
 
     def visit_subscript(self, base: ValueRef, node: ast.Subscript):
+        # Resolve a pointer value before the index can mutate its storage.
+        base, protocol = self._resolve_subscript_protocol(base, node)
+
         def index_expression():
             return self.visitor.visit_rvalue_expression(node.slice)
 
@@ -714,7 +700,7 @@ class ValueRefDispatcher:
             index = materialize_constant_carrier(index, constants)
         else:
             index = index_expression()
-        return self.handle_subscript(base, index, node)
+        return protocol.handle_subscript(self.visitor, base, index, node)
 
     def handle_subscript(self, base: ValueRef, index: ValueRef, node: ast.Subscript) -> ValueRef:
         """Dispatch a subscript through the subscript protocol."""

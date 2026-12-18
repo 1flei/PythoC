@@ -398,6 +398,24 @@ class TestValueRefDispatcherRuntimeSemantics(unittest.TestCase):
         self.assertIs(result.type_hint, pc_bool)
         self.assertEqual(result.value.type, ir.IntType(1))
 
+    def test_subscript_loads_pointer_once_before_index_effects(self):
+        visitor = self._make_runtime_visitor()
+        builder = visitor.builder
+        slot = builder.alloca(ptr[i32].get_llvm_type())
+        base = wrap_value(slot, kind="address", type_hint=ptr[i32], address=slot)
+        node = ast.parse("p[change()]", mode="eval").body
+
+        def index(expr):
+            self.assertIs(expr, node.slice)
+            builder.store(ir.Constant(slot.type.pointee, None), slot)
+            return wrap_python_constant(1)
+
+        visitor.visit_rvalue_expression = index
+        visitor.value_dispatcher.visit_subscript(base, node)
+        effects = [inst.opname for inst in builder.block.instructions
+                   if inst.opname in ('load', 'store')]
+        self.assertEqual(effects, ['load', 'store'])
+
     def test_to_boolean_converts_pointer_values(self):
         visitor = self._make_runtime_visitor()
         pointee = visitor.builder.alloca(ir.IntType(32), name="x")

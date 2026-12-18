@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from pythoc import (
-    compile, consume, i32, inline, linear, label, offsetof, sizeof, static,
+    compile, consume, func, i32, inline, linear, label, offsetof, ptr, sizeof, static,
     struct, typeof, u64, va_arg, va_end, va_start, void,
 )
 from pythoc.ops import llvm_asm
@@ -231,6 +231,56 @@ def explicit_inline_method() -> i32:
     return affine.explicit_apply(bump())
 
 
+Callback = func[i32, i32]
+
+
+@compile
+def original(value: i32) -> i32:
+    return 10 + value
+
+
+@compile
+def replacement(value: i32) -> i32:
+    return 20 + value
+
+
+@compile
+def replace_callback(slot: ptr[Callback]) -> i32:
+    slot[0] = replacement
+    return 3
+
+
+@compile
+def call_while_replacing_callback() -> i32:
+    callback: Callback = original
+    first = callback(replace_callback(ptr(callback)))
+    return first * 100 + callback(4)
+
+
+@compile
+def redirect(slot: ptr[ptr[i32]], destination: ptr[i32]) -> i32:
+    slot[0] = destination
+    return 0
+
+
+@compile
+def read_while_redirecting() -> i32:
+    a: i32 = 1
+    b: i32 = 2
+    p = ptr(a)
+    value = p[redirect(ptr(p), ptr(b))]
+    return value * 10 + p[0]
+
+
+@compile
+def write_while_redirecting() -> i32:
+    a: i32 = 1
+    b: i32 = 2
+    p = ptr(a)
+    p[redirect(ptr(p), ptr(b))] += 3
+    return 10 * a + b
+
+
 @compile
 def reset_calls() -> None:
     EvaluationState.calls = 0
@@ -299,6 +349,15 @@ class CallEvaluationTest(DeferredTestCase):
     def test_va_arg_evaluates_type_factory_once(self):
         self.observe(va_arg_type, 42, 0)
         self.assertEqual(host_calls.count('va_arg_type'), 1)
+
+    def test_callee_is_read_before_arguments(self):
+        self.assertEqual(call_while_replacing_callback(), 1324)
+
+    def test_pointer_is_read_before_index(self):
+        self.assertEqual(read_while_redirecting(), 12)
+
+    def test_augmented_assignment_preserves_original_pointer(self):
+        self.assertEqual(write_while_redirecting(), 42)
 
     def test_with_resolves_its_callee_once(self):
         self.observe(with_callee, 4, 0)

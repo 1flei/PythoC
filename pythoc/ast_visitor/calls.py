@@ -29,6 +29,8 @@ class CallsMixin:
 
     def _visit_call_with_target(self, node, target):
         """Evaluate arguments once, reusing an already resolved callee."""
+        # An argument can replace the function pointer in the original slot.
+        target = self.read_rvalue(target, name=getattr(node.func, 'id', None))
         if len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred):
             protocol = target.type_hint
             if type(protocol) is PythonType and target.is_python_value():
@@ -83,12 +85,7 @@ class CallsMixin:
         args = normalize_call_args(
             func_ref, CallArguments(positional_args, keywords), node, visitor=self)
 
-        return self.value_dispatcher.handle_call(
-            func_ref,
-            args,
-            node,
-            name=getattr(node.func, 'id', None),
-        )
+        return self.value_dispatcher.handle_call(func_ref, args, node)
 
     def _expand_starred_struct(self, struct_expr):
         """Expand a starred carrier through the shared unpack protocol."""

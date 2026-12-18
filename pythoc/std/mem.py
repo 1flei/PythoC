@@ -44,8 +44,6 @@ Usage:
         effect.mem.lfree(p, t)
 """
 
-from types import SimpleNamespace
-
 from pythoc import (
     compile, effect, u64, ptr, void, linear, struct, consume, refined, assume,
     nullptr,
@@ -58,63 +56,32 @@ from pythoc.libc.stdlib import (
 __all__ = ['DefaultMem', 'MemProof']
 
 
-# ============================================================
-# MemProof - refined linear type for memory tracking
-# ============================================================
-
 MemProof = refined[linear, "MemProof"]
 
 
-# ============================================================
-# Default implementation using libc malloc/free
-# ============================================================
-
 @compile
-def _mem_malloc(size: u64) -> ptr[void]:
-    """Default heap allocator using libc malloc"""
-    return libc_malloc(size)
+class DefaultMem:
+    """Default memory provider backed by the host C allocator."""
 
+    def malloc(size: u64) -> ptr[void]:
+        return libc_malloc(size)
 
-@compile
-def _mem_realloc(p: ptr[void], size: u64) -> ptr[void]:
-    """Resize; zero frees, and allocation failure leaves p valid."""
-    if size == u64(0):
+    def realloc(p: ptr[void], size: u64) -> ptr[void]:
+        """Resize an allocation. Zero frees it and failure leaves it valid."""
+        if size == u64(0):
+            libc_free(p)
+            return nullptr
+        return libc_realloc(p, size)
+
+    def free(p: ptr[void]) -> void:
         libc_free(p)
-        return nullptr
-    return libc_realloc(p, size)
 
+    def lmalloc(size: u64) -> struct[ptr[void], MemProof]:
+        return libc_malloc(size), assume(linear(), "MemProof")
 
-@compile
-def _mem_free(p: ptr[void]) -> void:
-    """Default heap deallocator using libc free"""
-    libc_free(p)
+    def lfree(p: ptr[void], t: MemProof) -> void:
+        libc_free(p)
+        consume(t)
 
-
-@compile
-def _mem_lmalloc(size: u64) -> struct[ptr[void], MemProof]:
-    """Default linear allocator - returns ptr + MemProof for tracking"""
-    return libc_malloc(size), assume(linear(), "MemProof")
-
-
-@compile
-def _mem_lfree(p: ptr[void], t: MemProof) -> void:
-    """Default linear deallocator - frees memory and consumes MemProof"""
-    libc_free(p)
-    consume(t)
-
-
-# Bundle as effect implementation
-DefaultMem = SimpleNamespace(
-    malloc=_mem_malloc,
-    realloc=_mem_realloc,
-    free=_mem_free,
-    lmalloc=_mem_lmalloc,
-    lfree=_mem_lfree,
-)
-
-
-# ============================================================
-# Set module default (overridable by callers)
-# ============================================================
 
 effect.default(mem=DefaultMem)

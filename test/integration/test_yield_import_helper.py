@@ -11,3 +11,11 @@ def generator_with_builtin(n: i32) -> i32:
         val: i32 = assume(i, "test")
         yield val
         i = i + 1
+
+
+STEP = 7
+
+
+@compile
+def yield_step() -> i32:
+    yield STEP

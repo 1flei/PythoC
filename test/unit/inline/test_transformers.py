@@ -262,6 +262,30 @@ def f():
             self.assertEqual(consumer.targets[0].id, 'x')
         self.assertEqual(len(labels), 2)
 
+    def test_nested_loops_own_only_exits_in_their_body(self):
+        consumer = ast.parse("""
+while active:
+    break
+else:
+    continue
+for item in items:
+    continue
+else:
+    break
+""").body
+        rule = YieldExitRule(ast.Name(id='value', ctx=ast.Store()), consumer)
+        scopes = InlineBodyTransformer(rule, {}).transform(ast.parse("yield 1\nyield 2").body)
+        for scope in scopes:
+            _, inner_while, inner_for = scope.body
+            self.assertIsInstance(inner_while.body[0], ast.Break)
+            self.assertIsInstance(inner_for.body[0], ast.Continue)
+            resume = inner_while.orelse[0].value
+            stop = inner_for.orelse[0].value
+            self._assert_intrinsic_call(resume, 'goto_end')
+            self._assert_intrinsic_call(stop, 'goto_begin')
+            self.assertEqual(resume.args[0].value, scope.items[0].context_expr.args[0].value)
+            self.assertEqual(stop.args[0].value, rule.loop_exits.break_target)
+
     def test_multiple_returns(self):
         """
         Transform multiple returns:
