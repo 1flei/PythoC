@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797590711199,
+  "lastUpdate": 1798546661260,
   "repoUrl": "https://github.com/1flei/PythoC",
   "entries": {
     "PythoC Performance": [
@@ -4040,6 +4040,40 @@ window.BENCHMARK_DATA = {
           {
             "name": "compile_speed",
             "value": 2.173,
+            "unit": "seconds/test"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "committer": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "distinct": true,
+          "id": "e22e14022e3b29c2d9e990b55d7ee921f5d7b7c8",
+          "message": "Add pc_identity to replace the autosuffix builtin interface, and add an interface to check the suffix",
+          "timestamp": "2026-12-29T20:02:33+08:00",
+          "tree_id": "e71609b4bc7a3a4ead5e2fd530324197c3a8bb6b",
+          "url": "https://github.com/1flei/PythoC/commit/e22e14022e3b29c2d9e990b55d7ee921f5d7b7c8"
+        },
+        "date": 1798546660785,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "binary_tree",
+            "value": 1.17,
+            "unit": "PC/C ratio"
+          },
+          {
+            "name": "compile_speed",
+            "value": 3.123,
             "unit": "seconds/test"
           }
         ]
