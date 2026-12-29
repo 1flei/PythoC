@@ -186,7 +186,13 @@ class BuiltinEntity(ABC, metaclass=BuiltinEntityMeta):
 
 
 class BuiltinType(BuiltinEntity):
-    """Base class for built-in type entities"""
+    """Base class for built-in type entities.
+
+    A third-party scalar may declare a __pc_identity__ classmethod returning
+    a stable, globally unique key, e.g. ('vendor', 'scalar', 1). Equal keys
+    promise interchangeable native types, including ABI and behavior. The
+    declaration belongs to the exact class and must remain constant.
+    """
 
     _is_builtin_type = True
 

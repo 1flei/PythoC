@@ -127,6 +127,10 @@ class poly:
         self.handle_call = _call.handle_call
         self.defer_linear_transfer = _call.defer_linear_transfer
 
+    def __pc_identity__(self):
+        """Snapshot dispatch order without running or caching any template."""
+        return tuple(self._funcs), tuple(t.factory for t in self._templates)
+
     def append(self, compiled_func):
         """Register a signature, including any refinement parameters."""
         node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))

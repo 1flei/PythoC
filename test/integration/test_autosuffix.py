@@ -1,6 +1,7 @@
 """Execute automatic specializations and verify object reuse across processes."""
 
 import ast
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -11,9 +12,11 @@ import unittest
 from types import SimpleNamespace
 
 from pythoc import (
-    compile, effect, enum, extern, i32, inline, instantiate, meta, ptr, union,
+    compile, config, effect, enum, extern, i32, inline, instantiate, meta,
+    nullptr, poly, ptr, refined, sizeof, union,
 )
-from pythoc.autosuffix import register
+from pythoc.autosuffix import can_specialize, register
+from pythoc.build import flush_all_pending_outputs
 from pythoc.session import CompileSession
 
 
@@ -22,7 +25,7 @@ class Settings:
         self.offset = offset
         self.session = object()
 
-    def __pc_autosuffix__(self):
+    def __pc_identity__(self):
         return self.offset
 
 
@@ -120,8 +123,28 @@ def worker():
     def configured(x: i32) -> i32:
         return x + settings.offset
 
+    proof = refined[i32, 'large-tag-' * 1000 + str(OFFSET)]
+
+    @compile(autosuffix=True)
+    def type_size() -> i32:
+        return i32(sizeof(proof))
+
+    class Word(i32):
+        @classmethod
+        def __pc_identity__(cls):
+            return ('vendor', 'word', OFFSET)
+
+    @compile(autosuffix=True)
+    def word_size() -> i32:
+        return i32(sizeof(Word))
+
     indirect = apply_to(evaluate)
     adder = make_adder(OFFSET)
+
+    @compile(suffix=configured)
+    def explicit(x: i32) -> i32:
+        return configured(x)
+
     reader = make_reader(KERNEL)
     imported = load(KERNEL, OFFSET, ExternalProvider)
 
@@ -135,7 +158,10 @@ def worker():
         'imported': run(imported),
         'indirect': run(indirect, 5),
         'configured': run(configured, 5),
+        'type_size': run(type_size),
+        'word_size': run(word_size),
         'adder': run(adder, 5),
+        'explicit': run(explicit, 5),
         'reader': run(reader),
     }))
 
@@ -164,7 +190,7 @@ class AutoSuffixIntegrationTest(unittest.TestCase):
                 word: i32
 
                 @classmethod
-                def __pc_autosuffix__(cls):
+                def __pc_identity__(cls):
                     return cls.apply
 
             Provider.apply = kernel
@@ -194,6 +220,59 @@ class AutoSuffixIntegrationTest(unittest.TestCase):
                                       select=select.__name__):
                         a, b = select(first), select(second)
                         self.assertEqual([a(5), b(5), select(first)(5)], [6, 10, 6])
+
+    def test_query_selects_automatic_or_explicit_callee(self):
+        @compile(suffix=object())
+        def local(x: i32) -> i32:
+            return x - 1
+
+        def make(kernel):
+            options = ({'autosuffix': True} if can_specialize(kernel)
+                       else {'suffix': (kernel,)})
+
+            @compile(**options)
+            def invoke(x: i32) -> i32:
+                return kernel(x)
+
+            return invoke
+
+        @inline
+        def wrapped(x: i32) -> i32:
+            return inc(x)
+
+        self.assertTrue(can_specialize((inc, wrapped, poly(inc, double))))
+        self.assertFalse(can_specialize((inc, poly(double, local))))
+        self.assertFalse(can_specialize(local))
+        self.assertEqual([make(inc)(5), make(local)(5), make(inc)(5)], [6, 4, 6])
+        self.assertFalse(can_specialize(local))
+
+    def test_null_pointer_is_a_constant(self):
+        @compile(autosuffix=True)
+        def is_null(p: ptr[i32]) -> i32:
+            return i32(p == nullptr)
+
+        self.assertEqual(is_null(None), 1)
+        self.assertEqual(is_null(ctypes.pointer(ctypes.c_int32(0))), 0)
+
+    def test_poly_dispatch_and_template_cache(self):
+        def template(op):
+            def select(T):
+                if T is i32:
+                    return op
+                return NotImplemented
+
+            return select
+
+        def decline(T):
+            return NotImplemented
+
+        for a, b in ((poly(inc), poly(double)),
+                     (poly(double, inc), poly(inc, double)),
+                     (poly().append_template(template(inc)).append_template(decline),
+                      poly().append_template(template(double)))):
+            first, other = apply_to(a), apply_to(b)
+            self.assertEqual([first(5), other(5)], [6, 10])
+            self.assertEqual(first._compile_suffix, apply_to(a)._compile_suffix)
 
     def test_extern_attrs(self):
         @extern(name='abs', attrs={'nounwind'})
@@ -283,6 +362,38 @@ class AutoSuffixIntegrationTest(unittest.TestCase):
 
         self.assertEqual(run_instantiated(5), -7)
         self.assertEqual(run_instantiated(7), -11)
+
+    def test_inline_closure_identity_is_local_to_the_caller(self):
+        states = []
+
+        def bind(state, call):
+            states.append(state)
+            return bind_closure(state, call)
+
+        @inline
+        def visit_at(x: i32) -> i32:
+            def visit(i):
+                return x + i
+
+            api = instantiate(visit)
+            invoke = bind(api.State, api.call)
+            return invoke(api.init(), i32(3))
+
+        def make(offset):
+            @compile(autosuffix=True)
+            def caller(x: i32) -> i32:
+                return visit_at(x) + offset
+
+            return caller
+
+        with tempfile.TemporaryDirectory() as directory:
+            with config.override(build_dir=directory), CompileSession():
+                make(1)
+                make(2)
+                flush_all_pending_outputs()
+                self.assertEqual(len(states), 2)
+                self.assertEqual(states[0]._compile_suffix.identity,
+                                 states[1]._compile_suffix.identity)
 
     def test_instantiated_inline_call_uses_lexical_target(self):
         def make(op, automatic):
@@ -536,7 +647,10 @@ return invoke(visit, i32(5))
                 ('imported', [2, 2, 4]),
                 ('indirect', [6, 10, 10]),
                 ('configured', [6, 6, 7]),
+                ('type_size', [4, 4, 4]),
+                ('word_size', [4, 4, 4]),
                 ('adder', [6, 6, 7]),
+                ('explicit', [6, 6, 7]),
                 ('reader', [4, 6, 6]),
             ):
                 with self.subTest(name=name):
@@ -549,7 +663,7 @@ return invoke(visit, i32(5))
             for name in ('indirect', 'reader'):
                 self.assertNotEqual(first[name][0], other[name][0])
                 self.assertEqual(other[name], changed[name])
-            for name in ('configured', 'adder'):
+            for name in ('configured', 'type_size', 'word_size', 'adder', 'explicit'):
                 self.assertEqual(first[name], other[name])
                 self.assertNotEqual(other[name][0], changed[name][0])
             self.assertEqual(first, run('inc', 1, 4))

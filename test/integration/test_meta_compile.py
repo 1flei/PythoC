@@ -471,7 +471,6 @@ def test_factory_results_execute_in_their_own_sessions():
 
 
 def test_generated_parameter_cannot_clobber_a_caller_binding():
-    from unittest.mock import patch
     from pythoc._inline.exit_rules import ReturnExitRule
     from pythoc._inline.kernel import MetaInlineRequest, expand_inline
     from pythoc._inline.scope_analyzer import ScopeContext
@@ -480,14 +479,13 @@ def test_generated_parameter_cannot_clobber_a_caller_binding():
     request = MetaInlineRequest(
         callee_ast=source, callee_globals={}, call_args=[ast.Constant(4)],
         call_site=ast.parse('f(4)', mode='eval').body,
-        caller_context=ScopeContext({'value_inline_7'}),
+        caller_context=ScopeContext({'value_inline'}),
         exit_rule=ReturnExitRule(result_var='answer'))
     original = ast.dump(source)
-    with patch('pythoc.utils.id_generator.get_next_id', return_value=7):
-        result = expand_inline(request)
-    syntax = ast.parse('def check():\n    value_inline_7 = 99').body[0]
+    result = expand_inline(request)
+    syntax = ast.parse('def check():\n    value_inline = 99').body[0]
     syntax.body += result.stmts
-    syntax.body += ast.parse('return answer * 100 + value_inline_7').body
+    syntax.body += ast.parse('return answer * 100 + value_inline').body
     with CompileSession():
         check = meta.compile_ast(
             ast.fix_missing_locations(syntax), return_type=i32,

@@ -436,12 +436,12 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                 or None for its default.
         autosuffix: Derive a stable suffix from the function signature,
                 evaluated defaults and referenced bindings. Custom objects
-                can define __pc_autosuffix__
-                or use pythoc.autosuffix.register to describe their compile-time
-                state. Captured compiled classes include their module, qualified
-                name and native type. If one class factory selects different
-                operations, distinguish them with a class suffix or a
-                __pc_autosuffix__ classmethod returning those bindings.
+                can define __pc_identity__() or use pythoc.autosuffix.register
+                to describe their compile-time state. Captured compiled classes
+                include their module, qualified name and native type.
+                If one class factory selects different operations, distinguish
+                them with a class suffix or a __pc_identity__ classmethod
+                returning those bindings.
                 Unsupported inputs require an explicit suffix instead.
                 Captures must stay unchanged through lowering.
         attrs: Set of LLVM function-level attributes (e.g. {'readnone', 'nounwind'}).

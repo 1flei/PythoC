@@ -171,17 +171,26 @@ class ExpansionKernelContractTest(unittest.TestCase):
                 with self.assertRaisesRegex(TypeError, 'argument count mismatch'):
                     expand_inline(self.request(arguments))
 
+    def test_expansion_names_are_local_to_each_caller(self):
+        def expand(names):
+            request = self.request([ast.Constant(value=4)])
+            request.names = names
+            return [ast.dump(stmt) for stmt in expand_inline(request).stmts]
+
+        names = ExpansionNames()
+        first = expand(names)
+        self.assertNotEqual(first, expand(names))
+        self.assertEqual(first, expand(ExpansionNames()))
 
     def test_reserved_callee_names_are_also_avoided(self):
         names = ExpansionNames()
-        names.reserve_ast(ast.parse('value_inline_7 = 99'))
+        names.reserve_ast(ast.parse('value_inline = 99'))
         request = self.request([ast.Constant(value=4)])
         request.names = names
-        with patch('pythoc.utils.id_generator.get_next_id', return_value=7):
-            result = expand_inline(request)
+        result = expand_inline(request)
         targets = [node.id for stmt in result.stmts for node in ast.walk(stmt)
                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)]
-        self.assertNotIn('value_inline_7', targets)
+        self.assertNotIn('value_inline', targets)
 
 
 class ScopedRenamingTest(unittest.TestCase):
@@ -216,10 +225,9 @@ def inner():
 class SyntacticExpansionContractTest(unittest.TestCase):
     def test_constant_loop_alias_avoids_consumer_identifiers(self):
         visitor = LLVMIRVisitor()
-        source = ast.parse('for value in [1]:\n    _iter_val_7_0 = value').body[0]
-        with patch('pythoc._inline.constant_loop_adapter.get_next_id', return_value=7):
-            result = ConstantLoopAdapter(visitor).transform_constant_loop(source, [1])
-        self.assertNotIn('_iter_val_7_0', result.iter_var_names)
+        source = ast.parse('for value in [1]:\n    _iter_val = value').body[0]
+        result = ConstantLoopAdapter(visitor).transform_constant_loop(source, [1])
+        self.assertNotIn('_iter_val', result.iter_var_names)
         self.assertEqual(len(result.iter_var_names), 1)
         self.assertIsNotNone(visitor.lookup_variable(result.iter_var_names[0], None))
 

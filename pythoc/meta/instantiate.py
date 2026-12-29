@@ -731,7 +731,7 @@ def _compile_closure_fn_pipeline(
                                           autosuffix=True)
             return key, 'call'
 
-        cf.__pc_autosuffix__ = project_call
+        cf.__pc_identity__ = project_call
     else:
         cf = _compile_ast_function(
             wrapper_ast,

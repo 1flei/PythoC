@@ -119,6 +119,23 @@ def same_predicate(first, second, context=None):
                     for a, b in zip(first_types, second_types)))
 
 
+def _declared_leaf_key(pc_type):
+    """A native leaf supplies its own identity, including its namespace."""
+    name = f'{pc_type.__qualname__}.__pc_identity__'
+    if not isinstance(vars(pc_type)['__pc_identity__'], classmethod):
+        logger.error(f'{name} must be a classmethod', exc_type=TypeError)
+    try:
+        value = pc_type.__pc_identity__()
+    except Exception as error:
+        if logger.is_reported(error):
+            logger.error(error)
+        logger.error(f'{name} failed: {error}', exc_type=TypeError)
+    key = atom(value)
+    if value is None or has_process_local_identity(key):
+        logger.error(f'{name} must return a stable type identity', exc_type=TypeError)
+    return ('declared', key)
+
+
 def leaf_key(pc_type):
     from .builtin_entities.python_type import PythonType
     if isinstance(pc_type, PythonType):
@@ -136,6 +153,9 @@ def leaf_key(pc_type):
             module = importlib.import_module(pc_type.__module__)
             if vars(module).get(pc_type.__name__) is pc_type:
                 return ('builtin', pc_type.__module__, pc_type.__name__)
+        # A subclass can change the ABI without changing its parent's key.
+        if '__pc_identity__' in vars(pc_type):
+            return _declared_leaf_key(pc_type)
         return ('declaration', _opaque(pc_type))
     raise TypeError(f'Unsupported PythoC type leaf: {pc_type!r}')
 
@@ -303,10 +323,14 @@ class RegistrationTypeCache(_TypeProjection):
         root = self.intern(signature)
         if not self._references:
             return _graph_key(root, self.heads, self.edges)
+        return self.references_key(root)
+
+    def references_key(self, *prefix):
+        """Project all referenced types together, preserving their root order."""
         # Preserve the wire order independently of which type populated the cache first.
         return _graph_key(len(self.heads),
                           self.heads + [_wire_text(('registration',))],
-                          self.edges + [(root, *self._references)])
+                          self.edges + [(*prefix, *self._references)])
 
 
 def type_key(pc_type, resolver=None, *, _validate=True):

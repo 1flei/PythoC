@@ -458,10 +458,8 @@ def expand_inline(request):
     from .scope_analyzer import ScopeAnalyzer
     from .exit_rules import ReturnExitRule, YieldExitRule
     from ._intrinsics import _PC_INTRINSICS
-    from ..utils.id_generator import get_next_id
 
     callee_ast = request.callee_ast
-    inline_id = "inline_{}".format(get_next_id())
     names = request.names if request.names is not None else ExpansionNames()
     names.reserve(request.caller_context.available_vars)
     names.reserve(request.callee_globals or {})
@@ -486,7 +484,9 @@ def expand_inline(request):
     captured_vars, local_vars, param_vars = analyzer.analyze(
         callee_body, callee_params)
 
-    # --- Rename map ---
+    # Expanded names can become part of an instantiated closure's identity.
+    # Allocate them in the caller, independent of unrelated compilations.
+    inline_id = names.fresh("inline")
     rename_map = _build_rename_map(
         local_vars, param_vars, captured_vars, inline_id, names)
 

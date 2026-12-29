@@ -32,6 +32,65 @@ class TypeIdentityTest(unittest.TestCase):
             self.assertIs(getattr(types, scalar.__name__), scalar)
             self.assertEqual(scalar.__module__, types.__name__)
 
+    def test_declared_scalar_identity_propagates_through_type_graphs(self):
+        def scalar(version):
+            class Scalar(i32):
+                @classmethod
+                def __pc_identity__(cls):
+                    return ('vendor', 'word', version)
+
+            return Scalar
+
+        a, b, other = scalar(1), scalar(1), scalar(2)
+        self.assertIsNot(a, b)
+        self.assertFalse(same_type(a, i32))
+        self.assertFalse(same_type(a, scalar(True)))
+
+        def types(t):
+            return (t, ptr[t], array[t, 3], func[ptr[t], t],
+                    create_struct_type([i32, ptr[t]], ['tag', 'data']))
+
+        for left, right, changed in zip(types(a), types(b), types(other)):
+            self.assertTrue(same_type(left, right))
+            self.assertEqual(get_type_id(left), get_type_id(right))
+            self.assertEqual(normalize_suffix(left), normalize_suffix(right))
+            self.assertFalse(same_type(left, changed))
+            self.assertNotEqual(get_type_id(left), get_type_id(changed))
+
+    def test_scalar_identity_is_declared_on_the_exact_class(self):
+        class Parent(i32):
+            @classmethod
+            def __pc_identity__(cls):
+                return ('vendor', 'word', 1)
+
+        class Derived(Parent):
+            pass
+
+        self.assertFalse(same_type(Parent, Derived))
+        self.assertNotEqual(get_type_id(Parent), get_type_id(Derived))
+
+    def test_invalid_scalar_identity_is_rejected(self):
+        class InstanceMethod(i32):
+            def __pc_identity__(self):
+                return 'instance'
+
+        class Unstable(i32):
+            @classmethod
+            def __pc_identity__(cls):
+                return ('vendor', object())
+
+        class Broken(i32):
+            @classmethod
+            def __pc_identity__(cls):
+                raise ValueError('invalid version')
+
+        for scalar, reason in ((InstanceMethod, 'classmethod'),
+                               (Unstable, 'stable type identity'),
+                               (Broken, 'invalid version')):
+            with self.subTest(scalar=scalar):
+                with self.assertRaisesRegex(TypeError, '__pc_identity__.*' + reason):
+                    get_type_id(ptr[scalar])
+
     def test_registration_reads_shared_children_once(self):
         from pythoc import type_graph
 

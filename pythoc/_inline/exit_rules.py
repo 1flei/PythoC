@@ -335,8 +335,6 @@ class YieldExitRule(ExitPointRule):
         context: 'InlineContext'
     ) -> List[ast.stmt]:
         """A return exhausts the producer. A yield runs one consumer scope."""
-        from ..utils.id_generator import get_next_id
-
         # return [expr] in the generator body -> exhaust the iterator.
         if isinstance(exit_node, ast.Return):
             stmts: List[ast.stmt] = []
@@ -364,10 +362,7 @@ class YieldExitRule(ExitPointRule):
             return [exit_node]
 
         has_value = bool(yield_val)
-        yield_label = (
-            self.names.fresh(f"_yield_{get_next_id()}")
-            if self.scoped else None
-        )
+        yield_label = self.names.fresh("_yield") if self.scoped else None
 
         # Prepare value (apply type conversion if needed, before template)
         if has_value:

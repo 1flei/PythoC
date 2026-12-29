@@ -43,10 +43,12 @@ def inline_yield_function_iterators(
     from .kernel import try_expand_inline
     from .exit_rules import YieldExitRule
     from .scope_analyzer import ScopeContext
-    from ..utils.id_generator import get_next_id
 
     compiletime_globals = compiletime_globals or {}
     constexpr = _ConstexprEvaluator(compiletime_globals)
+    names = ExpansionNames()
+    names.reserve_ast(func_ast)
+    names.reserve(compiletime_globals)
 
     def _is_yield_function_call(expr: ast.expr) -> Optional[Any]:
         if not isinstance(expr, ast.Call):
@@ -131,7 +133,7 @@ def inline_yield_function_iterators(
         callee_globals = getattr(callee, '_yield_callee_globals', None)
         if callee_globals is None:
             callee_globals = getattr(callee, '__globals__', {})
-        definition = bind_definition(fa, callee_globals)
+        definition = bind_definition(fa, callee_globals, names=names)
         fa = definition.syntax
         callee_globals = definition.globals
 
@@ -156,6 +158,7 @@ def inline_yield_function_iterators(
             call_site=for_node.iter,
             caller_context=caller_context,
             exit_rule=exit_rule,
+            names=names,
             tag="instantiate_yield_iter",
         )
         if result is None:

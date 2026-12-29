@@ -25,7 +25,6 @@ from .exit_rules import ReturnExitRule
 from .scope_analyzer import ScopeContext, build_caller_context
 from ..valueref import ValueRef, wrap_value
 from ..logger import logger
-from ..utils.id_generator import get_next_id
 from .arguments import bind_argument_values
 from .names import visitor_expansion_names
 
@@ -90,14 +89,12 @@ class InlineAdapter:
         tag = self._tag()
         logger.debug(f"{tag}: executing inline for {func_ast.name}")
 
-        # Determine result variable name using global ID
-        unique_id = get_next_id()
         names = visitor_expansion_names(self.visitor)
         names.reserve_ast(func_ast)
         from .definition_bindings import bind_definition
         definition = bind_definition(
             func_ast, self.func_globals, self.capture_references, names=names)
-        result_var = names.fresh(f"_{self.kind}_result_{unique_id}")
+        result_var = names.fresh(f"_{self.kind}_result")
 
         # Exit rule (goto-based approach, no flag_var needed).
         exit_rule = ReturnExitRule(result_var=result_var)

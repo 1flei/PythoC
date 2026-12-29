@@ -749,8 +749,8 @@ def _create_enum_class(cls, tag_type, suffix=None, anonymous=False):
     enum_cls.__qualname__ = cls.__qualname__
     enum_cls._python_class = cls
     enum_cls._compile_suffix = normalize_suffix(suffix)
-    if '__pc_autosuffix__' in vars(cls):
-        enum_cls.__pc_autosuffix__ = vars(cls)['__pc_autosuffix__']
+    if '__pc_identity__' in vars(cls):
+        enum_cls.__pc_identity__ = vars(cls)['__pc_identity__']
     
     # Inject Python-level constructor that returns pc_literal
     from .composite_base import _inject_pc_literal_constructor

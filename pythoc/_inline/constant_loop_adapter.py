@@ -33,7 +33,6 @@ import copy
 from typing import List, Optional, Any, Dict, TYPE_CHECKING
 from dataclasses import dataclass
 
-from ..utils.id_generator import get_next_id
 from ..valueref import ValueRef, wrap_python_constant
 from ..context import VariableInfo
 from ..meta.template import _compiler_quote
@@ -106,11 +105,10 @@ class ConstantLoopAdapter:
         names = visitor_expansion_names(self.visitor)
         names.reserve_ast(for_node)
 
-        loop_id = get_next_id()
         exits = LoopExits()
 
         # Pre-register iteration value variables
-        iter_value_vars = self._register_iteration_values(elements, loop_id)
+        iter_value_vars = self._register_iteration_values(elements)
         iter_var_names = list(iter_value_vars.values())
 
         # Build per-iteration fragments
@@ -122,7 +120,7 @@ class ConstantLoopAdapter:
                     leaf._pc_rebind = True
         blocks = []
         for i, _element in enumerate(elements):
-            iter_label = names.fresh(f"_const_loop_iter_{loop_id}_{i}")
+            iter_label = names.fresh("_const_loop_iter")
             transformed_body = exits.copy_body(for_node.body, names, iter_label)
             binding = ast.Assign(
                 targets=[copy.deepcopy(target)],
@@ -135,11 +133,7 @@ class ConstantLoopAdapter:
 
         return ConstantLoopResult(blocks, exits.break_target, iter_var_names, required_globals)
 
-    def _register_iteration_values(
-        self, 
-        elements: List[Any], 
-        loop_id: int
-    ) -> Dict[int, str]:
+    def _register_iteration_values(self, elements: List[Any]) -> Dict[int, str]:
         """
         Pre-register all iteration values as variables
         
@@ -151,7 +145,7 @@ class ConstantLoopAdapter:
         iter_vars = {}
         
         for i, element in enumerate(elements):
-            var_name = self.visitor.expansion_names.fresh(f"_iter_val_{loop_id}_{i}")
+            var_name = self.visitor.expansion_names.fresh("_iter_val")
             
             # Convert element to ValueRef if needed
             value_ref = self._element_to_valueref(element)

@@ -65,6 +65,10 @@ class _SourceContext(NamedTuple):
     location: Optional[SourceLocation]
 
 
+class _ProbeFailure(Exception):
+    """A diagnostic rejected a speculative operation."""
+
+
 class Logger:
     """Simple logger for PC compiler"""
     
@@ -75,6 +79,7 @@ class Logger:
         self.current_source_file = None  # Track current source file being compiled
         self.current_line_offset = 0  # Line offset for AST nodes (function start line - 1)
         self._source_context = ContextVar('diagnostic_source_context', default=None)
+        self._probing = ContextVar('diagnostic_probe', default=False)
     
     def reload_config(self):
         """Re-sample knobs from pythoc.config.
@@ -380,6 +385,17 @@ class Logger:
         """
         self._log(LogLevel.WARNING, "WARNING", msg, node=node, **kwargs)
 
+    def _probe(self, check, *args) -> bool:
+        """Intercept compiler errors only within this check and execution context."""
+        token = self._probing.set(True)
+        try:
+            check(*args)
+        except _ProbeFailure:
+            return False
+        finally:
+            self._probing.reset(token)
+        return True
+
     @staticmethod
     def is_reported(error: Optional[Exception]) -> bool:
         return getattr(error, '_pc_error_reported', False)
@@ -402,6 +418,8 @@ class Logger:
             By default, exits with code 1 (production mode).
             Set raise_on_error=True or PC_RAISE_ON_ERROR=1 to raise exceptions (for tests).
         """
+        if self._probing.get():
+            raise _ProbeFailure(msg)
         error = msg if isinstance(msg, Exception) else None
         if not self.is_reported(error):
             source_location = getattr(error, '_pc_error_location', None)

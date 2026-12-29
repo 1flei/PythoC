@@ -1,6 +1,7 @@
 """Automatic suffixes use a closed set of definition-time inputs."""
 
 import ast
+import json
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import cache, wraps
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 from pythoc import (
     autosuffix, compile, config, effect, enum, extern, i32, i64, inline, meta,
-    ptr, sizeof, union,
+    nullptr, poly, ptr, refined, sizeof, struct, union,
 )
 from pythoc.effect import get_current_effect_suffix
 from pythoc.logger import logger
@@ -56,6 +57,83 @@ class AutoSuffixTest(unittest.TestCase):
         stack.enter_context(patch.object(logger, 'raise_on_error', True))
         stack.enter_context(CompileSession())
 
+    def test_can_specialize_checks_current_bindings_without_compiling(self):
+        from llvmlite import ir
+
+        class Word(i32):
+            @classmethod
+            def __pc_identity__(cls):
+                return ('test', 'word', 1)
+
+        class Local(Word):
+            pass
+
+        class Invalid(i32):
+            @classmethod
+            def __pc_identity__(cls):
+                return object()
+
+        cycle = []
+        cycle.append(cycle)
+        runtime = ValueRef('value', ir.Constant(ir.IntType(32), 1), i32)
+        stable = (None, False, 0, nullptr, NotImplemented, ptr[Word],
+                  TileSpec(4), wrap_python_constant(3), normalize_suffix('label'))
+        unsupported = (UNKNOWN, cycle, runtime, ptr[Local], Invalid,
+                       normalize_suffix(object()), TileSpec(4, UNKNOWN))
+
+        with patch.object(logger, 'raise_on_error', False), patch.object(logger, '_log') as log:
+            self.assertTrue(autosuffix.can_specialize(stable))
+            for item in unsupported:
+                with self.subTest(kind=type(item).__name__):
+                    self.assertFalse(autosuffix.can_specialize({'nested': [item]}))
+            log.assert_not_called()
+        manager = CompileSession.current().output_manager
+        self.assertFalse(manager and manager._all_groups)
+        with self.assertRaisesRegex(TypeError, 'value.*unsupported binding'):
+            make_kernel(UNKNOWN)
+
+    def test_can_specialize_uses_registered_and_nested_projections(self):
+        class Configured:
+            def __pc_identity__(self):
+                return UNKNOWN
+
+        class External:
+            pass
+
+        @autosuffix.register(External)
+        def identity(item):
+            return item.options
+
+        item = External()
+        self.assertFalse(autosuffix.can_specialize(item))
+        item.options = [1]
+        self.assertTrue(autosuffix.can_specialize(item))
+        item.options.append(Configured())
+        self.assertFalse(autosuffix.can_specialize(item))
+        item.options = item
+        self.assertFalse(autosuffix.can_specialize(item))
+
+    def test_can_specialize_keeps_diagnostics_local_to_the_query(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        seen = []
+
+        def compile_invalid():
+            with self.assertRaisesRegex(TypeError, 'unsupported binding'):
+                autosuffix.factory_inputs((UNKNOWN,), {}, None)
+            seen.append(True)
+
+        class Provider:
+            def __pc_identity__(self):
+                with ThreadPoolExecutor(1) as pool:
+                    pool.submit(compile_invalid).result()
+                return autosuffix.can_specialize(UNKNOWN), UNKNOWN
+
+        with patch.object(logger, '_log') as log:
+            self.assertFalse(autosuffix.can_specialize(Provider()))
+            self.assertEqual(seen, [True])
+            log.assert_called_once()
+
     def test_stable_values_and_exact_types(self):
         values = (1, True, 1.0, '1', b'1', (1,), [1], {0: 1}, i32(1), i64(1))
         keys = [suffix(make_kernel(value)) for value in values]
@@ -64,13 +142,89 @@ class AutoSuffixTest(unittest.TestCase):
         self.assertNotEqual(suffix(make_kernel(-0.0)), suffix(make_kernel(0.0)))
         self.assertNotEqual(suffix(make_kernel([ptr[i32]])), suffix(make_kernel([ptr[i64]])))
 
+    def test_null_and_template_sentinels_are_distinct_constants(self):
+        values = (nullptr, NotImplemented, None, 0)
+        self.assertEqual(len({suffix(make_kernel(v)) for v in values}), len(values))
+        self.assertEqual(suffix(make_kernel(nullptr)), suffix(make_kernel(nullptr)))
+
+    def test_callable_suffix_preserves_the_specialization(self):
+        first, other, again = map(make_kernel, (1, 2, 1))
+        for wrap in (lambda f: f, lambda f: (f,)):
+            left, right, repeat = (normalize_suffix(wrap(f)) for f in (first, other, again))
+            self.assertEqual(left, repeat)
+            self.assertEqual(left.identity, repeat.identity)
+            self.assertNotEqual(left, right)
+            self.assertNotEqual(left.identity, right.identity)
+
+    def test_poly_projects_dispatch_order_without_running_templates(self):
+        first, second = make_kernel(1), make_kernel(2)
+
+        def template(target):
+            def select(T):
+                if T is i32:
+                    return target
+                return NotImplemented
+
+            return select
+
+        def key(op):
+            return suffix(make_kernel(op))
+
+        op = poly(first)
+        original = key(op)
+        op.append(second)
+        self.assertNotEqual(original, key(op))
+        self.assertEqual(key(op), key(poly(first, second)))
+        self.assertNotEqual(key(op), key(poly(second, first)))
+        a, b = template(first), template(second)
+        self.assertNotEqual(key(poly().append_template(a).append_template(b)),
+                            key(poly().append_template(b).append_template(a)))
+        self.assertEqual(key(poly().append_template(a)),
+                         key(poly().append_template(template(first))))
+
+        def fail(T):
+            raise AssertionError('template executed during projection')
+
+        key(poly().append_template(fail))
+        with self.assertRaisesRegex(TypeError, 'process-local'):
+            @compile(suffix=object())
+            def opaque(x: i32) -> i32:
+                return x
+
+            key(poly(first, opaque))
+
+    def test_type_graph_shares_subgraphs_and_keeps_root_order(self):
+        def key(*types):
+            return suffix(make_kernel(types))
+
+        label = 'unique_proof_tag'
+        leaf = refined[i32, label]
+        pair = struct[leaf, ptr[leaf]]
+        first = key(leaf, pair, ptr[leaf])
+        self.assertEqual(json.dumps(first.identity).count(label), 1)
+        self.assertEqual(first, key(leaf, pair, ptr[leaf]))
+        self.assertNotEqual(first, key(pair, leaf, ptr[leaf]))
+        self.assertNotEqual(first, key(leaf, pair, ptr[i32]))
+        with self.assertRaisesRegex(TypeError, 'process-local'):
+            key(leaf, pair, refined[i32, lambda x: x > 0])
+
+    def test_large_type_graph_is_lossless_under_a_short_name_collision(self):
+        tag = 'proof-' * 10000
+        a, b = refined[i32, tag + 'a'], refined[i32, tag + 'b']
+        with patch('pythoc.autosuffix._digest', return_value='1' * 64):
+            first = suffix(make_kernel([a, ptr[a]]))
+            self.assertLess(len(json.dumps(first.identity)), len(tag) // 4)
+            self.assertEqual(first.identity, suffix(make_kernel([a, ptr[a]])).identity)
+            with self.assertRaisesRegex(TypeError, 'Artifact filename collision'):
+                make_kernel([b, ptr[b]])
+
     def test_custom_projection_and_type_identity(self):
         class Settings:
             def __init__(self, offset):
                 self.offset = offset
                 self.unused = UNKNOWN
 
-            def __pc_autosuffix__(self):
+            def __pc_identity__(self):
                 return {'offset': self.offset}
 
         class Different(Settings):
@@ -81,12 +235,39 @@ class AutoSuffixTest(unittest.TestCase):
         self.assertNotEqual(first, suffix(make_kernel(Settings(2))))
         self.assertNotEqual(first, suffix(make_kernel(Different(1))))
         self.assertNotEqual(first, suffix(make_kernel({'offset': 1})))
-        with self.assertRaisesRegex(TypeError, 'value.autosuffix.offset.*Config'):
+        with self.assertRaisesRegex(TypeError, 'value.identity.offset.*Config'):
             make_kernel(Settings(UNKNOWN))
+
+    def test_old_projection_protocol_is_not_consulted(self):
+        class Legacy:
+            def __pc_autosuffix__(self):
+                raise AssertionError('legacy projection was called')
+
+        with self.assertRaisesRegex(TypeError, 'unsupported binding.*__pc_identity__'):
+            make_kernel(Legacy())
+
+    def test_scalar_identity_uses_the_native_graph(self):
+        class Word(i32):
+            @classmethod
+            def __pc_identity__(cls):
+                return ('vendor', 'word', 1)
+
+        class Alias(i32):
+            @classmethod
+            def __pc_identity__(cls):
+                return ('vendor', 'word', 1)
+
+        class Undeclared(Word):
+            pass
+
+        self.assertEqual(suffix(make_kernel(Word)), suffix(make_kernel(Alias)))
+        self.assertEqual(suffix(make_kernel(ptr[Word])), suffix(make_kernel(ptr[Alias])))
+        with self.assertRaisesRegex(TypeError, 'process-local'):
+            make_kernel(ptr[Undeclared])
 
     def test_custom_projection_in_mixed_container(self):
         class Item:
-            def __pc_autosuffix__(self):
+            def __pc_identity__(self):
                 return 1
 
         first = make_kernel((i32, Item()))
@@ -96,7 +277,7 @@ class AutoSuffixTest(unittest.TestCase):
     def test_class_provider_and_instance_have_separate_identities(self):
         class Provider:
             @classmethod
-            def __pc_autosuffix__(cls):
+            def __pc_identity__(cls):
                 return 1
 
         with effect(autosuffix=True, executor=Provider):
@@ -108,7 +289,7 @@ class AutoSuffixTest(unittest.TestCase):
         class Settings:
             offset = 42
 
-            def __pc_autosuffix__(self):
+            def __pc_identity__(self):
                 raise AssertionError('registered callback takes precedence')
 
         calls = []
@@ -203,7 +384,7 @@ class AutoSuffixTest(unittest.TestCase):
                 word: i32
 
                 @classmethod
-                def __pc_autosuffix__(cls):
+                def __pc_identity__(cls):
                     return 'same'
 
             return Provider
@@ -218,7 +399,7 @@ class AutoSuffixTest(unittest.TestCase):
                     word: i32
 
                     @classmethod
-                    def __pc_autosuffix__(cls):
+                    def __pc_identity__(cls):
                         return cls
 
                 with self.assertRaisesRegex(TypeError, 'cyclic binding'):
@@ -241,11 +422,11 @@ class AutoSuffixTest(unittest.TestCase):
 
     def test_projection_cycles_and_failure_do_not_leak_effect_scope(self):
         class Recursive:
-            def __pc_autosuffix__(self):
+            def __pc_identity__(self):
                 return [self]
 
         class Broken:
-            def __pc_autosuffix__(self):
+            def __pc_identity__(self):
                 raise ValueError('missing version')
 
         with self.assertRaisesRegex(TypeError, 'cyclic binding'):

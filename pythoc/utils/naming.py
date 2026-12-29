@@ -86,8 +86,8 @@ def normalize_suffix(suffix):
     Args:
         suffix: Can be:
             - str: use as-is
-            - tuple/list: convert type parameters to string
-            - PC type: extract type name
+            - tuple/list/dict or compiled callable: encode specialization identity
+            - PC type: use the lossless type ID
             - None: return None
     
     Returns:
@@ -101,25 +101,14 @@ def normalize_suffix(suffix):
     if isinstance(suffix, NormalizedSuffix):
         return suffix
     
-    if isinstance(suffix, str):
-        return NormalizedSuffix(_symbol_safe_suffix(suffix), specialization_key(suffix))
-    
-    if type(suffix) in (tuple, list, dict):
-        identity = specialization_key(suffix)
+    identity = specialization_key(suffix)
+    kind = identity[0]
+    if kind in ('compiled-callable', 'tuple', 'list', 'dict'):
         text = json.dumps(identity, ensure_ascii=True, separators=(',', ':'))
-        return NormalizedSuffix(_symbol_safe_suffix(text), identity)
-    
-    # Handle single type object (PC type or Python type)
-    from ..builtin_entities.base import _is_type_like
-    if _is_type_like(suffix):
-        # PC type with get_name method (i32, f64, etc.)
-        from ..type_id import get_type_id
-        return NormalizedSuffix(_symbol_safe_suffix(get_type_id(suffix)),
-                                specialization_key(suffix))
+    elif kind == 'pc-type':
+        text = identity[1]
     elif isinstance(suffix, type):
-        # Python type
-        return NormalizedSuffix(_symbol_safe_suffix(suffix.__name__),
-                                specialization_key(suffix))
-    
-    # Fallback: convert to string
-    return NormalizedSuffix(_symbol_safe_suffix(suffix), specialization_key(suffix))
+        text = suffix.__name__
+    else:
+        text = str(suffix)
+    return NormalizedSuffix(_symbol_safe_suffix(text), identity)
