@@ -37,6 +37,7 @@ from typing import Any, Dict, Mapping, Optional, Set
 
 from .effect_graph import node_id_from_group_key
 from .session import CompileSession
+from .utils.naming import AutomaticEffectSuffix
 
 
 @dataclass(frozen=True, eq=False)
@@ -595,7 +596,8 @@ class EffectContext:
     """
 
     def __init__(self, effect_manager: 'Effect', overrides: Dict[str, Any],
-                 suffix: Optional[str] = None):
+                 suffix: Optional[str] = None, *, autosuffix=False):
+        self._autosuffix = autosuffix
         self._effect = effect_manager
         self._overrides = MappingProxyType(dict(overrides))
         self._suffix = suffix
@@ -603,6 +605,14 @@ class EffectContext:
     def __enter__(self) -> 'EffectContext':
         manager = self._effect
         previous = manager._scope.get()
+        suffix = self._suffix
+        if self._autosuffix:
+            from .autosuffix import automatic_effect_suffix, check_options
+            from .source import SourceLocation
+
+            node = SourceLocation.from_frame(sys._getframe(1))
+            check_options(suffix, node)
+            suffix = automatic_effect_suffix(previous, self._overrides, manager, node)
         bindings = dict(previous.bindings)
         override_suffixes = dict(previous.override_suffixes)
         for name, implementation in self._overrides.items():
@@ -611,10 +621,10 @@ class EffectContext:
                 override_suffixes.pop(name, None)
             else:
                 bindings[name] = implementation
-                override_suffixes[name] = self._suffix
+                override_suffixes[name] = suffix
         suffixes = previous.suffixes
-        if self._suffix is not None:
-            suffixes += (self._suffix,)
+        if suffix is not None:
+            suffixes += (suffix,)
         scope = _EffectScope(
             MappingProxyType(bindings), suffixes,
             MappingProxyType(override_suffixes), previous.replay,
@@ -626,7 +636,7 @@ class EffectContext:
             session = None
         if session is not None and session.effects is not manager:
             session = None
-        import_token = _active_import_context.set((manager, self._suffix, session))
+        import_token = _active_import_context.set((manager, suffix, session))
         suppression_token = _suppress_compile_suffix.set(False)
         _context_tokens.set(_context_tokens.get() + (
             (self, scope_token, import_token, suppression_token),
@@ -712,7 +722,8 @@ class Effect:
         """A suffix denotes one explicit import configuration per session."""
         from .type_descriptor import specialization_key
         bindings = {
-            name: (label, scope.bindings.get(name))
+            name: (label if isinstance(label, AutomaticEffectSuffix)
+                   else (label, scope.bindings.get(name)))
             for name, label in scope.override_suffixes.items()
         }
         key = specialization_key(bindings)
@@ -723,7 +734,8 @@ class Effect:
                     f"Effect suffix {suffix!r} already has different import bindings"
                 )
 
-    def __call__(self, suffix: Optional[str] = None, **overrides) -> EffectContext:
+    def __call__(self, suffix: Optional[str] = None, *, autosuffix=False,
+                 **overrides) -> EffectContext:
         """
         Create a scoped effect override context.
 
@@ -732,20 +744,20 @@ class Effect:
                 from mylib import func
 
         Args:
-            suffix: Required when overriding effects (for C ABI symbol naming)
+            suffix: Explicit import label for the overrides.
+            autosuffix: Derive the label from providers and inherited bindings.
             **overrides: Effect name -> implementation mappings
 
         Returns:
             EffectContext for use with 'with' statement
         """
-        # Validate: suffix is required when overriding effects
-        if overrides and suffix is None:
+        if overrides and suffix is None and not autosuffix:
             raise ValueError(
-                "Effect override requires 'suffix' parameter for C ABI symbol naming. "
+                "Effect override requires 'suffix' or autosuffix=True. "
                 "Example: with effect(rng=my_rng, suffix='custom'): ..."
             )
 
-        return EffectContext(self, overrides, suffix)
+        return EffectContext(self, overrides, suffix, autosuffix=autosuffix)
 
     def default(self, **kwargs) -> None:
         """

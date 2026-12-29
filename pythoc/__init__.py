@@ -72,7 +72,7 @@ def init() -> _CompileSession:
     return session
 
 
-_LAZY_SUBMODULES = ('libc', 'std', 'meta')
+_LAZY_SUBMODULES = ('libc', 'std', 'meta', 'autosuffix')
 
 
 def __getattr__(name):

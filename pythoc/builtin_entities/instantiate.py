@@ -33,38 +33,30 @@ def instantiate(source: Any) -> Any:
     return _instantiate_at(source, kind, node)
 
 
-def _instantiate_at(source, kind, node):
+def _instantiate_at(source, kind, node, enclosing_suffix=None):
     with logger.at_node(node):
         try:
-            return _instantiate_source(source, kind, node)
+            return _instantiate_source(source, kind, node, enclosing_suffix)
         except TypeError as error:
             logger.error(error, node=node)
 
 
-def _instantiate_source(source, kind, node):
+def _instantiate_source(source, kind, node, enclosing_suffix):
     if kind in (_SourceKind.YIELD_FUNCTION, _SourceKind.YIELD_CALL):
         from ..meta.instantiate import _instantiate_yield
         if kind is _SourceKind.YIELD_FUNCTION:
-            bare_func = source
-            fa = getattr(bare_func, '_original_ast', None)
-            if fa is None:
-                raise TypeError(
-                    "instantiate: function has no _original_ast - "
-                    "did you forget @compile?")
-            class _SyntheticInfo:
-                pass
-            source = _SyntheticInfo()
-            source._yield_inline_info = {
-                'original_ast': fa,
-                'call_args': [],
-                'placeholder': bare_func,
-                'callee_globals': getattr(bare_func, '_yield_callee_globals', None) or {},
+            info = {
+                'original_ast': source._original_ast,
+                'placeholder': source,
+                'callee_globals': source._yield_callee_globals,
             }
-        return _instantiate_yield(source)
+        else:
+            info = source._yield_inline_info
+        return _instantiate_yield(info, enclosing_suffix)
 
     if kind is _SourceKind.GENERATOR_EXPRESSION:
         from ..meta.instantiate import _instantiate_genexpr
-        return _instantiate_genexpr(source)
+        return _instantiate_genexpr(source, enclosing_suffix)
 
     if kind is _SourceKind.CLOSURE:
         from ..meta.instantiate import _instantiate_closure
@@ -135,7 +127,8 @@ def _instantiate_handle_call(visitor, func_ref, args, node):
         source = source.value
         kind = _classify_source(source)
 
-    result = _instantiate_at(source, kind, node)
+    binding = visitor.binding_state
+    result = _instantiate_at(source, kind, node, binding.compile_suffix if binding else None)
     return wrap_value(
         result,
         kind="python",

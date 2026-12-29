@@ -1,24 +1,8 @@
 """
 State-machine lowering for ``instantiate()``.
 
-Supports four cases:
-  Case 1a: bare yield function (no args)      -> instantiate(yield_fn)
-  Case 1b: yield function call (with args)     -> instantiate(yield_fn(args))
-  Case 2:  generator expression with known yield metadata
-  Case 3:  constant iterable                   -> instantiate([1,2,3])
-
-Architecture:
-  1. All four cases normalise to a ``FunctionDef`` AST containing
-     ``yield`` statements.
-  2. ``_compile_yield_fn_pipeline`` does the API compilation:
-     - scope analysis (``ScopeAnalyzer``)
-     - state-machine lowering (``inline.yield_state_machine``)
-     - struct compilation
-     - function compilation
-  3. The state-machine lowerer produces **structured** label/goto AST
-     (``__pc_intrinsics.label/goto_begin/goto_end``) and lets the
-     PythoC compiler build the actual jump table.
-     No hand-rolled if-chain dispatch, no fragile AST scanning.
+Yield functions and generator expressions share one state-machine pipeline.
+Closures and constant iterables use their own call and iteration templates.
 """
 from __future__ import annotations
 import ast
@@ -68,16 +52,6 @@ _INTRINSICS = frozenset({
 })
 
 _RETURN_SENTINEL_PC = -1
-
-
-@dataclass
-class _InstantiateSource:
-    """Normalized source descriptor for all instantiate() cases."""
-    source_kind: str  # "yield_call", "generator_expression"
-    func_ast: Optional[ast.FunctionDef]
-    capture_bindings: Optional[Dict[str, Any]]
-    callee_globals: Optional[Dict[str, Any]] = None
-    call_args: Tuple[Any, ...] = ()
 
 
 class _InitDispatcher:
@@ -134,32 +108,8 @@ class _InitDispatcher:
         return self._init_into_fn.handle_call(visitor, func_ref, args, node)
 
 
-def _compile_normalized_source(source: _InstantiateSource) -> Any:
-    """Dispatch a normalized instantiate source to the right lowerer."""
-    if source.func_ast is None:
-        raise TypeError("instantiate: normalized source has no function AST")
-
-    return _compile_yield_fn_pipeline(
-        source.func_ast,
-        capture_bindings=source.capture_bindings,
-        callee_globals=source.callee_globals,
-        bound_types={
-            arg.arg: value.get_pc_type()
-            for arg, value in zip(source.func_ast.args.args, source.call_args)
-        },
-    )
-
-
-# ---------------------------------------------------------------------------
-# Public helpers (used by builtin_entities/instantiate.py)
-# ---------------------------------------------------------------------------
-
-def _instantiate_yield(source) -> Any:
-    """Case 1b: yield function CALL with arguments."""
-    info = getattr(source, '_yield_inline_info', None)
-    if not info:
-        raise TypeError("instantiate: expected yield call placeholder")
-
+def _instantiate_yield(info, enclosing_suffix=None) -> Any:
+    """Bind a bare yield function or a call with constant arguments."""
     fa = info.get('original_ast')
     if fa is None:
         raise TypeError("instantiate: no original_ast in _yield_inline_info")
@@ -172,28 +122,28 @@ def _instantiate_yield(source) -> Any:
             f"got {len(call_args)}")
 
     # Extract compile-time constants from ValueRefs and build capture bindings
-    capture_bindings: Dict[str, Any] = {}
+    capture_bindings = {}
+    bound_types = {}
     from ..type_descriptor import _constant_value
     for name, vref in zip(arg_names, call_args):
         known, val = _constant_value(vref)
         if not known:
             raise TypeError(
                 "instantiate yield arguments must be compile-time constants")
-        # ValueRef carries type_hint; we forward both value + type
-        # to _compile_yield_fn_pipeline so the struct field gets
-        # the right annotation.
         capture_bindings[name] = val
+        bound_types[name] = vref.get_pc_type()
 
-    return _compile_normalized_source(_InstantiateSource(
-        source_kind="yield_call",
-        func_ast=fa,
-        call_args=tuple(call_args),
-        capture_bindings=capture_bindings,
+    producer = info.get('placeholder')
+    producer_suffix = (getattr(producer, '_compile_suffix', None),
+                       getattr(producer, '_effect_suffix', None))
+    return _compile_yield_fn_pipeline(
+        fa, capture_bindings=capture_bindings, bound_types=bound_types,
         callee_globals=info.get('callee_globals', {}),
-    ))
+        enclosing_suffix=enclosing_suffix, producer_suffix=producer_suffix,
+    )
 
 
-def _instantiate_genexpr(source) -> Any:
+def _instantiate_genexpr(source, enclosing_suffix=None) -> Any:
     """Case 2: generator expression."""
     info = getattr(source, '_pc_generator_expr_info', None)
     if not info or info.get('kind') != 'generator_expression':
@@ -210,18 +160,19 @@ def _instantiate_genexpr(source) -> Any:
             '_instantiate_yield_type',
             _python_constant_pc_type(genexp_ast.elt.value))
 
-    return _compile_normalized_source(_InstantiateSource(
-        source_kind="generator_expression",
-        func_ast=fa,
-        capture_bindings=None,          # genexpr captures handled below
-        callee_globals=info.get("globals", {}),
-    ))
+    return _compile_yield_fn_pipeline(
+        fa, capture_bindings=None, bound_types={},
+        callee_globals=info.get('globals', {}), enclosing_suffix=enclosing_suffix,
+    )
 
 
 def _instantiate_closure(source) -> Any:
     """Materialize the same definition bindings used by ordinary inline calls."""
+    visitor = getattr(source, 'visitor', None)
+    binding = visitor.binding_state if visitor is not None else None
     return _compile_closure_fn_pipeline(
         source.func_ast,
+        enclosing_suffix=binding.compile_suffix if binding is not None else None,
         capture_references=source._capture_references,
         call_signature=source._pc_call_signature,
         callee_globals=source.func_globals,
@@ -350,14 +301,33 @@ def _require_yield_type(fa: ast.FunctionDef, type_resolver) -> type:
     return type_resolver.resolve_annotation(fa.returns, fa.returns)
 
 
-def _instantiate_suffix(kind, definition, syntax, globals_, *inputs):
+def _instantiate_suffix(kind, definition, syntax, globals_, *inputs,
+                        enclosing_suffix=None, autosuffix=False):
     """Name generated code by its source and specialization inputs."""
     from ..build.cache import fingerprint_function_content
-    from ..utils.naming import normalize_suffix
+    from ..utils.naming import AutomaticSuffix, normalize_suffix
+
+    # An explicit outer label describes inputs only the caller knows.
+    # Automatic definitions specialize on the lifted code's own bindings.
+    if isinstance(enclosing_suffix, AutomaticSuffix):
+        autosuffix = True
+    elif enclosing_suffix is not None:
+        inputs += (enclosing_suffix,)
 
     with logger.at_node(definition):
         location = logger.current_location()
     origin = tuple(location) if location is not None else ()
+    if autosuffix:
+        from ..autosuffix import automatic_suffix, definition_key
+        from .compile_api import _definition_bindings
+
+        # The wrapper already has lexical symbols attached. Preserve their
+        # selected values, including callables omitted by the build cache.
+        syntax, symbols = _definition_bindings(syntax, globals_)
+        key = definition_key(syntax, symbols, (kind, definition.name, origin, inputs),
+                             None, None)
+        return automatic_suffix(_SOURCE_FILE, (key,))
+
     content = fingerprint_function_content(syntax, globals_, include_ast=False)
     return normalize_suffix((
         kind, definition.name, origin, ast.dump(syntax), content.captured, inputs,
@@ -517,6 +487,8 @@ def _compile_yield_fn_pipeline(
     func_ast: ast.FunctionDef,
     *,
     capture_bindings: Optional[Dict[str, Any]],
+    enclosing_suffix=None,
+    producer_suffix=(),
     callee_globals: Optional[Dict[str, Any]] = None,
     bound_types: Optional[Dict[str, Any]] = None,
     capture_runtime: Optional[List[Tuple[str, type]]] = None,
@@ -526,6 +498,8 @@ def _compile_yield_fn_pipeline(
 
     Args:
         func_ast: Yield function AST (may contain parameters).
+        enclosing_suffix: Specialization of the function calling instantiate.
+        producer_suffix: Compile and effect labels of the yield function.
         capture_bindings: Mapping ``name -> compile_time_value`` for
             arguments that need to be bound at instantiate-time.
         callee_globals: Mapping ``name -> compile_time_value`` for
@@ -584,22 +558,23 @@ def _compile_yield_fn_pipeline(
         compiletime_globals=compiletime_globals,
     ))
 
-    suffix = _instantiate_suffix(
-        'yield', func_ast, sm_ast, callee_globals,
-        capture_bindings, tuple(fields.items()), bound_types,
-    )
-    _State = _build_state_struct(fields, suffix)
-    ip = pc_ptr[_State]
-
     from pythoc import move
     gv = _build_callee_globals(
         callee_globals,
         locals_set,
         protect_set,
         fa,
-        extra_globals={"_State": _State, "move": move},
+        extra_globals={"move": move},
         include_intrinsics=True,
     )
+    inputs = (capture_bindings, tuple(fields.items()), bound_types)
+    if any(producer_suffix):
+        inputs += (producer_suffix,)
+    suffix = _instantiate_suffix(
+        'yield', func_ast, sm_ast, gv, *inputs, enclosing_suffix=enclosing_suffix)
+    _State = _build_state_struct(fields, suffix)
+    gv["_State"] = _State
+    ip = pc_ptr[_State]
 
     nf = _compile_ast_function(
         sm_ast,
@@ -630,6 +605,7 @@ def _compile_yield_fn_pipeline(
 def _compile_closure_fn_pipeline(
     func_ast: ast.FunctionDef,
     *,
+    enclosing_suffix=None,
     callee_globals: Optional[Dict[str, Any]] = None,
     capture_references: Optional[Dict[str, Any]] = None,
     call_signature: Optional[Dict[str, Any]] = None,
@@ -727,11 +703,12 @@ def _compile_closure_fn_pipeline(
         arg.arg: _annotation_ast_to_type(arg.annotation, type_resolver)
         for arg in fa.args.args
     }
-    suffix = _instantiate_suffix(
+    inputs = (
         'closure', func_ast, wrapper_ast, callee_globals,
         capture_bindings, tuple(fields.items()), tuple(parameters.items()), return_type,
         {name: value.get_python_value() for name, value in python_defaults.items()},
     )
+    suffix = _instantiate_suffix(*inputs, enclosing_suffix=enclosing_suffix)
     _State = _build_state_struct(fields, suffix)
     ip = pc_ptr[_State]
 
@@ -741,9 +718,20 @@ def _compile_closure_fn_pipeline(
 
     if inline_call:
         from ..ast_visitor.functions import _ClosureWrapper
+        from ..utils.naming import AutomaticSuffix
         cf = _ClosureWrapper(
             wrapper_ast, visitor=None, func_globals=gv,
             defaults={}, capture_references={})
+
+        # A consumer may opt in even when the enclosing function did not.
+        def project_call():
+            key = suffix
+            if not isinstance(key, AutomaticSuffix):
+                key = _instantiate_suffix(*inputs, enclosing_suffix=enclosing_suffix,
+                                          autosuffix=True)
+            return key, 'call'
+
+        cf.__pc_autosuffix__ = project_call
     else:
         cf = _compile_ast_function(
             wrapper_ast,

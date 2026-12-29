@@ -47,7 +47,8 @@ def resolve_effect_suffix(suffix=INHERIT_EFFECT_SUFFIX):
     from .utils.naming import normalize_suffix
     if suffix is INHERIT_EFFECT_SUFFIX:
         return get_current_effect_suffix()
-    return normalize_suffix(suffix) if suffix is not None else None
+    # Replay must preserve the same import label as the defining effect scope.
+    return suffix if isinstance(suffix, str) else normalize_suffix(suffix)
 
 
 def validate_effect_context(effect_suffix):

@@ -679,6 +679,31 @@ class TestMetaCompileContext(unittest.TestCase):
         gc.collect()
         self.assertIsNone(reference())
 
+    def test_effect_replay_reuses_generated_definition(self):
+        def generate():
+            fn = meta.func('replayed_meta_entry', [], i32, [ast.Return(ast.Constant(7))])
+            return meta.compile_generated(fn, suffix=('indexed_step', i32))
+
+        with CompileSession():
+            effect.default(meta_context_number=7)
+            entry = generate()
+            specialized = entry.get_effect_specialized(
+                'meta_replay', {'meta_context_number': 41})
+            with effect(meta_context_number=41, suffix='meta_replay'):
+                self.assertIs(generate(), specialized)
+
+    def test_generated_helper_can_join_an_explicit_group(self):
+        with CompileSession(), effect(suffix='meta__group'):
+            primary = meta.compile_generated(
+                meta.func('primary', [], i32, [ast.Return(ast.Constant(7))]),
+                suffix='shared')
+            helper = meta.compile_generated(
+                meta.func('helper', [], i32, [ast.Return(ast.Constant(3))]),
+                group_key=primary._binding.group_key)
+            self.assertEqual(helper._binding.group_key, primary._binding.group_key)
+            self.assertEqual(primary._binding.effect_suffix, 'meta__group')
+            self.assertEqual(helper._binding.effect_suffix, 'meta__group')
+
     def test_effect_context_is_inherited_by_every_meta_entry(self):
         with CompileSession():
             effect.default(meta_context_number=7)

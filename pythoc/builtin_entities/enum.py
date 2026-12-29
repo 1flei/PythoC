@@ -680,7 +680,7 @@ def _create_enum_class(cls, tag_type, suffix=None, anonymous=False):
     Args:
         cls: The class definition to convert to enum
         tag_type: Type for the tag field (e.g., i8, i32)
-        suffix: Optional suffix for naming/compilation (currently unused for enums)
+        suffix: Optional specialization for the declaration and its methods
         anonymous: Optional anonymous naming flag (currently unused for enums)
     """
     from ..type_resolver import TypeResolver
@@ -742,10 +742,15 @@ def _create_enum_class(cls, tag_type, suffix=None, anonymous=False):
     enum_cls._union_payload._field_types[:] = [
         void if payload is None else payload for payload in enum_cls._variant_types]
     
-    # Preserve original module for debugging
+    # Keep declaration metadata on the replacement class. Copy the descriptor
+    # so a classmethod projection receives the decorated enum as its owner.
+    from ..utils.naming import normalize_suffix
     enum_cls.__module__ = cls.__module__
     enum_cls.__qualname__ = cls.__qualname__
     enum_cls._python_class = cls
+    enum_cls._compile_suffix = normalize_suffix(suffix)
+    if '__pc_autosuffix__' in vars(cls):
+        enum_cls.__pc_autosuffix__ = vars(cls)['__pc_autosuffix__']
     
     # Inject Python-level constructor that returns pc_literal
     from .composite_base import _inject_pc_literal_constructor
@@ -762,7 +767,7 @@ def _create_enum_class(cls, tag_type, suffix=None, anonymous=False):
     attach_class_methods(
         enum_cls,
         source_cls=cls,
-        class_compile_suffix=suffix,
+        class_compile_suffix=enum_cls._compile_suffix,
         captured_symbols=captured_symbols,
         class_body=class_ast.body if class_ast is not None else [],
     )

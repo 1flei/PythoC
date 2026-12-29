@@ -27,6 +27,7 @@ Example::
 
 import ast
 import inspect
+import sys
 from functools import wraps
 from typing import Any, Dict, Optional
 
@@ -97,7 +98,7 @@ def factory(func=None, *, cache=True):
     return decorator(func)
 
 
-def compile_factory(func=None, *, cache=True, suffix=None, attrs=None):
+def compile_factory(func=None, *, cache=True, suffix=None, attrs=None, autosuffix=False):
     """Decorator: wrapped function returns GeneratedFunction/MetaArtifact,
     which is immediately compiled. Returns compiled wrapper.
 
@@ -112,6 +113,8 @@ def compile_factory(func=None, *, cache=True, suffix=None, attrs=None):
         func: The factory function (when used as bare decorator).
         cache: Whether to cache compiled results (default True).
         suffix: Additional user-provided suffix for specialization.
+        autosuffix: Specialize on the generated definitions. With cache=True
+            the factory must still be deterministic for its arguments and effect.
         attrs: LLVM function-level attributes to apply.
 
     Returns:
@@ -132,6 +135,12 @@ def compile_factory(func=None, *, cache=True, suffix=None, attrs=None):
         add_20 = make_adder(20)   # different compiled wrapper
         add_10b = make_adder(10)  # same as add_10 (cached)
     """
+    if autosuffix:
+        from ..autosuffix import check_options, factory_inputs
+        from ..source import SourceLocation
+
+        check_options(suffix, SourceLocation.from_frame(sys._getframe(1)))
+
     def decorator(f):
         from ..context import resolve_effect_suffix, validate_effect_context
         from ..decorators.visible import definition_names, get_all_accessible_symbols
@@ -147,17 +156,15 @@ def compile_factory(func=None, *, cache=True, suffix=None, attrs=None):
             effect_suffix = resolve_effect_suffix()
             validate_effect_context(effect_suffix)
             results = session.meta_factory_cache.setdefault(wrapper, {}) if cache else {}
-            # Normalize factory arguments into a suffix
-            factory_suffix = normalize_factory_key(*args, **kwargs)
-
-            # Combine with user-provided suffix
-            if suffix:
-                combined_suffix = "{}_{}".format(suffix, factory_suffix)
+            if autosuffix:
+                memo_key = factory_inputs(args, kwargs, SourceLocation.from_frame(sys._getframe(1)))
+                combined_suffix = None
             else:
-                combined_suffix = factory_suffix
+                factory_suffix = normalize_factory_key(*args, **kwargs)
+                combined_suffix = f"{suffix}_{factory_suffix}" if suffix else factory_suffix
+                memo_key = combined_suffix
 
-            # Check cache
-            key = (combined_suffix, effect_suffix)
+            key = (memo_key, effect_suffix)
             if key in results:
                 return results[key]
 
@@ -176,23 +183,9 @@ def compile_factory(func=None, *, cache=True, suffix=None, attrs=None):
 
             # Compile based on result type
             if isinstance(result, GeneratedFunction):
-                compiled = compile_generated(
-                    result,
-                    user_globals=caller_globals,
-                    suffix=combined_suffix,
-                    source_file=caller_file,
-                    attrs=attrs,
-                    effect_suffix=effect_suffix,
-                )
+                compile_result = compile_generated
             elif isinstance(result, MetaArtifact):
-                compiled = compile_artifact(
-                    result,
-                    user_globals=caller_globals,
-                    suffix=combined_suffix,
-                    source_file=caller_file,
-                    attrs=attrs,
-                    effect_suffix=effect_suffix,
-                )
+                compile_result = compile_artifact
             else:
                 raise TypeError(
                     "@meta.compile_factory function must return "
@@ -200,6 +193,11 @@ def compile_factory(func=None, *, cache=True, suffix=None, attrs=None):
                         type(result).__name__
                     )
                 )
+
+            compiled = compile_result(
+                result, user_globals=caller_globals, suffix=combined_suffix,
+                autosuffix=autosuffix, source_file=caller_file, attrs=attrs,
+                effect_suffix=effect_suffix)
 
             # Cache the compiled wrapper
             if cache:

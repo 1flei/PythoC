@@ -167,6 +167,25 @@ class TestCachedObjectCoversPendingSymbols(unittest.TestCase):
             os.remove(path)
             self.assertIsNone(self.tracker.load_deps(self.obj_file))
 
+    def test_snapshot_uses_consistent_ctime_for_path_and_handle(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        self._save_cached_deps(['same'])
+        path = self.tracker.get_deps_file_path(self.obj_file)
+        # Windows can report creation time for a path and change time for
+        # the open handle, even when they refer to the same file.
+        with open(path) as stream:
+            handle = os.fstat(stream.fileno())
+        path_stat = SimpleNamespace(
+            st_dev=handle.st_dev, st_ino=handle.st_ino, st_size=handle.st_size,
+            st_mtime_ns=handle.st_mtime_ns, st_ctime_ns=handle.st_ctime_ns - 100,
+        )
+        with patch('pythoc.build.deps.os.stat', return_value=path_stat):
+            first = self.tracker.load_deps(self.obj_file)
+            self.assertIsNotNone(first)
+            self.assertIs(self.tracker.load_deps(self.obj_file), first)
+
     def test_changed_target_is_not_covered(self):
         self._save_cached_deps(['aaa'])
         group_deps = self.tracker.get_or_create_group_deps(self.group_key)

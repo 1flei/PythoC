@@ -14,7 +14,7 @@ from pythoc.session import CompileSession
 from pythoc.type_descriptor import can_convert, same_type
 from pythoc.type_id import get_type_id
 from pythoc.build.artifact_identity import verify_artifact_identity
-from pythoc.utils.naming import normalize_suffix
+from pythoc.utils.naming import NormalizedSuffix, normalize_suffix
 
 
 class TypeArtifactsTest(unittest.TestCase):
@@ -32,7 +32,6 @@ class TypeArtifactsTest(unittest.TestCase):
 
     def test_record_suffix_identity_survives_a_short_name_collision(self):
         from pythoc import compile
-        from pythoc.utils.naming import NormalizedSuffix
 
         def record(value):
             @compile(suffix=NormalizedSuffix('same_display', normalize_suffix(value).identity))
@@ -71,6 +70,22 @@ class TypeArtifactsTest(unittest.TestCase):
                 pc_compile(proxy)
         self.assertEqual(len(observed), 2)
         self.assertNotEqual(*observed)
+
+    def test_artifact_suffix_identity_survives_normalization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            obj = str(Path(directory) / 'shared.o')
+            so = str(Path(directory) / 'shared.so')
+            suffix = ('step', i32)
+            normalized = normalize_suffix(suffix)
+            verify_artifact_identity(obj, so, scope='meta', suffix=suffix,
+                                     effect_suffix='override')
+            verify_artifact_identity(obj, so, scope='meta', suffix=normalized,
+                                     effect_suffix=normalize_suffix('override'))
+            collision = NormalizedSuffix(
+                str(normalized), normalize_suffix(('step', i64)).identity)
+            with self.assertRaisesRegex(TypeError, 'filename collision'):
+                verify_artifact_identity(obj, so, scope='meta', suffix=collision,
+                                         effect_suffix='override')
 
     def test_short_artifact_path_verifies_full_key(self):
         with tempfile.TemporaryDirectory() as directory:

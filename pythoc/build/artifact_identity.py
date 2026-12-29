@@ -5,10 +5,19 @@ import os
 import threading
 import uuid
 
-from ..type_descriptor import specialization_key
+from ..type_descriptor import NORMALIZED_SUFFIX_TAG, specialization_key
 
 
 _local_lock = threading.RLock()
+
+
+def _artifact_identity(serialized):
+    """Ignore normalization only at the two suffix positions of a group key."""
+    def original(part):
+        return part[1] if part[0] == NORMALIZED_SUFFIX_TAG else part
+
+    kind, (scope, suffix, effect_suffix) = json.loads(serialized)
+    return kind, scope, original(suffix), original(effect_suffix)
 
 
 def verify_artifact_identity(obj_file, so_file, *, scope, suffix, effect_suffix):
@@ -40,7 +49,7 @@ def verify_artifact_identity(obj_file, so_file, *, scope, suffix, effect_suffix)
             if os.path.exists(sidecar):
                 with open(sidecar, encoding='utf-8') as stream:
                     stored = stream.read()
-                if stored != key:
+                if stored != key and _artifact_identity(stored) != _artifact_identity(key):
                     raise TypeError(
                         f'Artifact filename collision for {obj_file}; '
                         'the full specialization identities differ')

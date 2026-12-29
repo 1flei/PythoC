@@ -36,7 +36,7 @@ from .mangling import mangle_function_name as _mangle_function_name
 # Import new utility modules
 from ..utils.frame_utils import find_caller_frame
 from ..utils.path_utils import build_directory, sanitize_filename, get_build_paths
-from ..utils.naming import normalize_suffix
+from ..utils.naming import normalize_suffix, registration_inputs
 from ..utils.inspect_utils import (
     get_function_file_and_source, get_function_start_line,
 )
@@ -420,7 +420,8 @@ def get_compiler(source_file, user_globals, has_suffix=False):
 
 def compile(func_or_class=None, suffix=None, attrs=None,
             linkage=None, _effect_suffix=None, _effect_scope=_SCOPE_NOT_PROVIDED,
-            *, visibility=None, native_abi=None, diagnose_at_call=False):
+            *, visibility=None, native_abi=None, diagnose_at_call=False,
+            autosuffix=False):
     """
     Compile a Python function or class to native code.
     
@@ -433,6 +434,16 @@ def compile(func_or_class=None, suffix=None, attrs=None,
                 the same specialization for different such behavior is undefined.
                 An effect namespace contributes the import suffix that bound it,
                 or None for its default.
+        autosuffix: Derive a stable suffix from the function signature,
+                evaluated defaults and referenced bindings. Custom objects
+                can define __pc_autosuffix__
+                or use pythoc.autosuffix.register to describe their compile-time
+                state. Captured compiled classes include their module, qualified
+                name and native type. If one class factory selects different
+                operations, distinguish them with a class suffix or a
+                __pc_autosuffix__ classmethod returning those bindings.
+                Unsupported inputs require an explicit suffix instead.
+                Captures must stay unchanged through lowering.
         attrs: Set of LLVM function-level attributes (e.g. {'readnone', 'nounwind'}).
                Applied to cross-module `declare` so the optimizer can treat calls
                as pure/no-side-effect, enabling CSE and store forwarding.
@@ -470,10 +481,12 @@ def compile(func_or_class=None, suffix=None, attrs=None,
         depth=1, names=definition_names(func_or_class))
         if func_or_class is not None else None)
     
-    # Normalize compile_suffix early
-    compile_suffix = normalize_suffix(suffix)
     fn_attrs = set(attrs) if attrs else set()
     option_node = logger.current_location() or SourceLocation.from_frame(sys._getframe(1))
+    if autosuffix:
+        from ..autosuffix import check_options
+        check_options(suffix, option_node)
+    compile_suffix = normalize_suffix(suffix)
     if native_abi is not None:
         from ..artifact.native_abi import _validate_native_abi
 
@@ -497,7 +510,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
     if func_or_class is None:
         def decorator(f):
             return _compile_impl(f, option_node,
-                                compile_suffix=compile_suffix,
+                                compile_suffix=compile_suffix, autosuffix=autosuffix,
                                 effect_suffix=effect_suffix,
                                 captured_symbols=capture_caller_symbols(
                                     depth=1, names=definition_names(f)),
@@ -511,7 +524,7 @@ def compile(func_or_class=None, suffix=None, attrs=None,
         return decorator
 
     return _compile_impl(func_or_class, option_node,
-                        compile_suffix=compile_suffix,
+                        compile_suffix=compile_suffix, autosuffix=autosuffix,
                         effect_suffix=effect_suffix,
                         captured_symbols=captured_symbols,
                         effect_scope=_effect_scope,
@@ -533,7 +546,7 @@ def _compile_impl(func_or_class, option_node,
                   visibility=None,
                   native_abi=None,
                   static_linkage='weak_odr',
-                  diagnose_at_call=False):
+                  diagnose_at_call=False, autosuffix=False):
     """Internal implementation of compile decorator.
     
     Uses 4-tuple group_key: (source_file, scope, compile_suffix, effect_suffix)
@@ -558,6 +571,9 @@ def _compile_impl(func_or_class, option_node,
     from ..session import CompileSession
     session = CompileSession.current()
     if inspect.isclass(func_or_class):
+        if autosuffix:
+            logger.error('autosuffix requires a standalone function. Use an explicit suffix=... for classes',
+                         node=option_node, exc_type=TypeError)
         if diagnose_at_call:
             logger.error('diagnose_at_call requires a function with yield',
                          node=option_node, exc_type=TypeError)
@@ -618,6 +634,9 @@ def _compile_impl(func_or_class, option_node,
     from ..call_normalization import native_positional_parameters
 
     yield_analyzer = analyze_yield_function(func_ast)
+    if autosuffix and yield_analyzer:
+        logger.error('autosuffix requires a standalone function. Use an explicit suffix=... for yield',
+                     node=option_node, exc_type=TypeError)
     if diagnose_at_call and not yield_analyzer:
         logger.error('diagnose_at_call requires a function with yield',
                      node=option_node, exc_type=TypeError)
@@ -642,7 +661,7 @@ def _compile_impl(func_or_class, option_node,
     )
 
     # Determine if we have any suffix (for compiler instance decision)
-    has_suffix = compile_suffix is not None or effect_suffix is not None
+    has_suffix = autosuffix or compile_suffix is not None or effect_suffix is not None
     compiler = get_compiler(source_file=source_file, user_globals=user_globals, has_suffix=has_suffix)
 
     registry.register_function_source(source_file, func.__name__, func_source)
@@ -652,21 +671,9 @@ def _compile_impl(func_or_class, option_node,
     if yield_analyzer:
         func_ast._pc_diagnose_expansion_at_call = diagnose_at_call
         set_ast_source(func_ast, diagnostic_source)
-        from .visible import get_all_accessible_symbols
-        transform_globals = get_all_accessible_symbols(
-            func,
-            include_closure=True,
-            include_builtins=True,
-            captured_symbols=captured_symbols,
-            names=names,
-        )
-
         from ..ast_visitor.yield_transform import create_yield_iterator_wrapper
-        wrapper = create_yield_iterator_wrapper(
-            func, func_ast, yield_analyzer, transform_globals, source_file, registry
-        )
-        # Keep the placeholder's normalized call signature and AST together.
-        return wrapper
+        return create_yield_iterator_wrapper(
+            func, func_ast, user_globals, compile_suffix=compile_suffix)
 
     with logger.at_node(func_ast, source=diagnostic_source):
         param_names = [arg.arg for arg in native_positional_parameters(func_ast)]
@@ -731,6 +738,22 @@ def _compile_impl(func_or_class, option_node,
         if resolved_kwargs.is_typed:
             param_names.append(resolved_kwargs.param_name)
             param_type_hints[resolved_kwargs.param_name] = resolved_kwargs.parsed_type
+
+    if autosuffix:
+        from ..autosuffix import automatic_suffix, definition_key
+
+        origin = None if hasattr(func, '__pc_source__') else (func.__qualname__, start_line)
+        # Python adapters embed evaluated defaults, including factory values
+        # that never appear in the native function body.
+        defaults = {name: param.default
+                    for name, param in inspect.signature(func).parameters.items()
+                    if param.default is not inspect.Parameter.empty}
+        with logger.at_node(func_ast, source=diagnostic_source):
+            key = definition_key(
+                func_ast, user_globals, param_type_hints, return_type_hint, fn_attrs,
+                defaults=defaults, origin=origin, linkage=linkage,
+                visibility=visibility, native_abi=native_abi)
+        compile_suffix = automatic_suffix(source_file, (key,))
 
     # Build mangled name: name_{compile_suffix}_{effect_suffix}
     # compile_suffix comes first, then effect_suffix
@@ -818,10 +841,11 @@ def _compile_impl(func_or_class, option_node,
     )
 
     from ..build.cache import fingerprint_function_content, function_registration_identity
+    inputs = registration_inputs(compile_suffix, func_info.name, user_globals)
     content = fingerprint_function_content(
-        func_ast, user_globals, include_ast=hasattr(func, '__pc_source__'))
+        func_ast, inputs, include_ast=hasattr(func, '__pc_source__'))
     registration_identity = function_registration_identity(
-        func_info, func_ast, user_globals, content, output_manager.registration_labels)
+        func_info, func_ast, inputs, content, output_manager.registration_labels)
 
     # Repeated declarations share one registration in the current session.
     with logger.at_node(func_ast, source=diagnostic_source):

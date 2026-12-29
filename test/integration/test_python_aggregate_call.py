@@ -160,6 +160,20 @@ def result_tag(r: Result) -> i32:
 
 
 class TestPythonAggregateCall(unittest.TestCase):
+    def test_wide_integer_argument_boundaries(self):
+        for add, low, high in (
+            (add128, -(1 << 127), (1 << 127) - 1),
+            (add_u128, 0, (1 << 128) - 1),
+        ):
+            with self.subTest(function=add.__name__):
+                self.assertEqual(add(low, 0), low)
+                self.assertEqual(add(0, high), high)
+                with self.assertRaises(OverflowError):
+                    add(low - 1, 0)
+                with self.assertRaises(OverflowError):
+                    add(0, high + 1)
+                self.assertEqual(add(20, 22), 42)
+
     def test_pointer_struct_array_union_and_i128(self):
         slot = ctypes.c_int32(41)
         self.assertEqual(deref(ctypes.addressof(slot)), 41)
@@ -191,8 +205,6 @@ class TestPythonAggregateCall(unittest.TestCase):
         self.assertEqual(add128(1 << 100, 3), (1 << 100) + 3)
         self.assertTrue(add128.is_fast_bound())
         self.assertEqual(add_u128(2 ** 100, 5), 2 ** 100 + 5)
-        with self.assertRaises(OverflowError):
-            add128(1 << 127, 0)
 
         self.assertEqual(inc_const(41), 42)
         self.assertTrue(inc_const.is_fast_bound())

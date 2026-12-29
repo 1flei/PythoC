@@ -498,6 +498,10 @@ def extern_global(pc_type, name=None, lib=None, *, weak=False, visibility=None, 
 
 
 def extern(func=None, *, lib=None, calling_convention="cdecl", native_abi=None, **kwargs):
+    # LLVM declaration attributes are a set. Snapshot iterators once for
+    # both specialization and lowering.
+    if kwargs.get('attrs') is not None:
+        kwargs['attrs'] = frozenset(kwargs['attrs'])
     valid_convention = calling_convention in ('cdecl', 'stdcall')
     option_node = None
     if native_abi is not None or not valid_convention:

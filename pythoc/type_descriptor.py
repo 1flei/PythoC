@@ -91,6 +91,11 @@ def _wire(value):
     return _wire_text(value).encode('utf-8')
 
 
+def has_process_local_identity(key):
+    """Opaque atoms can occur inside serialized graph labels as well."""
+    return _process_namespace in _wire_text(key)
+
+
 def predicate_shape(predicate):
     """Read a declared builtin predicate family or retain opaque identity."""
     try:
@@ -1461,12 +1466,15 @@ def atomic_value_is_supported(pointee, operation):
     return not arithmetic and bool(getattr(base, '_is_pointer', False))
 
 
+NORMALIZED_SUFFIX_TAG = 'normalized-suffix'
+
+
 def specialization_key(value, _active=None):
     """One lossless input projection for specialization and artifact caches."""
     from .utils.naming import NormalizedSuffix
     from .builtin_entities.base import _is_type_like
     if isinstance(value, NormalizedSuffix):
-        return ('normalized-suffix', value.identity)
+        return (NORMALIZED_SUFFIX_TAG, value.identity)
     from .effect import EffectNamespace
     if isinstance(value, EffectNamespace):
         return specialization_key(value._get_suffix())

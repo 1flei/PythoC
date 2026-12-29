@@ -415,6 +415,7 @@ specialization_seed = make_number(2)
 with effect(meta_native_number=41, suffix='meta_native'):
     specialized_seed = specialization_seed.get_effect_specialized(
         'meta_native', {'meta_native_number': 41})
+    regenerated_seed = make_number(2)
     overridden = make_number(0)
     overridden_new_key = make_number(1)
     artifact = meta.compile_artifact(meta.artifact(meta.func(
@@ -450,6 +451,7 @@ with CompileSession() as second_session:
 def test_all_entries_use_the_definition_effect():
     assert base() == 7
     assert specialization_seed() == 7
+    assert regenerated_seed is specialized_seed
     for function in (overridden, overridden_new_key, artifact, ordinary_override, nested_generation, specialized_seed):
         assert function() == 41
     assert base is not overridden

@@ -34,7 +34,6 @@ from pythoc.cpy_api import (
     PyObject_CallNoArgs,
     PyObject_GetAttrString,
     PyObject_SetAttrString,
-    PyObject_Vectorcall,
     PyTuple_GetItem,
     PyTuple_New,
     PyTuple_SetItem,
@@ -44,8 +43,10 @@ from pythoc.cpy_api import (
     PyUnicode_FromString,
     Py_DecRef,
     Py_IncRef,
+    _PYLONG_EXCEPTION_ARGS,
     _PyLong_AsByteArray,
     _PyLong_FromByteArray,
+    _call_positional,
     memcpy,
 )
 from pythoc.decorators.extern import extern_global
@@ -690,7 +691,9 @@ def pythoc_plain_fill_wide(inner: ptr[void], dest: ptr[i8], is_signed: i32) -> i
     if kind != pythoc_long_id():
         pythoc_type_error("an integer is required")
         return i32(1)
-    return _PyLong_AsByteArray(inner, dest, u64(16), i32(1), is_signed)
+    return _PyLong_AsByteArray(
+        inner, dest, u64(16), i32(1), is_signed, *_PYLONG_EXCEPTION_ARGS)
+
 
 @compile
 def pythoc_fill_wide(obj: ptr[void], dest: ptr[i8], is_signed: i32) -> i32:
@@ -833,7 +836,7 @@ def pythoc_box_value(type_name: ptr[i8], value: ptr[void]) -> ptr[void]:
     args: array[ptr[void], 2]
     args[0] = value
     args[1] = ty
-    obj: ptr[void] = PyObject_Vectorcall(
+    obj: ptr[void] = _call_positional(
         PyRuntime.literal_type, ptr[ptr[void]](ptr(args)), u64(2), ptr[void](0))
     Py_DecRef(value)
     return obj

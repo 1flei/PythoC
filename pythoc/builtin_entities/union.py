@@ -327,6 +327,8 @@ class union(UnionType):
             unified_type._needs_type_resolution = True
         
         # Link class to type and register
+        from ..utils.naming import normalize_suffix
+        suffix = normalize_suffix(suffix)
         cls._link_class_to_type(target_cls, unified_type, suffix)
 
         # Compile and attach plain-def methods declared in the union body.

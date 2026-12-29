@@ -23,12 +23,23 @@ from ..session import CompileSession
 from ..registry import FunctionInfo, get_unified_registry
 from ..build.output_manager import get_output_manager
 from ..decorators.compile import get_compiler, _make_compile_callback, materialize_specialization
-from ..utils.naming import normalize_suffix
+from ..decorators.visible import definition_names
+from ..utils.naming import normalize_suffix, registration_inputs
 from ..utils.path_utils import build_directory, sanitize_filename, get_build_paths
 from ..logger import logger
 from ..source import SourceLocation, anchor_generated_ast
 
 from .generated import GeneratedFunction, MetaArtifact
+
+
+def _definition_bindings(fn_ast, user_globals):
+    names = definition_names(None, fn_ast)
+    user_globals = {name: user_globals[name] for name in names
+                    if name in (user_globals or {})}
+    from .._inline.definition_bindings import materialize_definition_symbols
+    fn_ast, symbol_values = materialize_definition_symbols(fn_ast, user_globals)
+    user_globals.update(symbol_values)
+    return fn_ast, user_globals
 
 
 def compile_ast(
@@ -38,6 +49,7 @@ def compile_ast(
     return_type=None,
     name=None,
     suffix=None,
+    autosuffix=False,
     attrs=None,
     linkage=None,
     visibility=None,
@@ -66,6 +78,7 @@ def compile_ast(
         return_type: Return type hint (a pythoc type object).
         name: Override the function name (applied to AST before compilation).
         suffix: Explicit compile_suffix for specialization.
+        autosuffix: Specialize on the generated body, signature and external bindings.
         attrs: Set of LLVM function-level attributes.
         linkage: Linkage kind for the emitted definition (see @compile).
         visibility: Native symbol visibility for the emitted definition.
@@ -136,20 +149,8 @@ def compile_ast(
         from ..builtin_entities.types import void
         return_type_hint = void
 
-    from ..decorators.visible import definition_names
-    names = definition_names(None, fn_ast)
-    user_globals = {name: user_globals[name] for name in names
-                    if name in (user_globals or {})}
-    from .._inline.definition_bindings import materialize_definition_symbols
-    fn_ast, symbol_values = materialize_definition_symbols(fn_ast, user_globals)
-    user_globals.update(symbol_values)
+    fn_ast, user_globals = _definition_bindings(fn_ast, user_globals)
 
-    # Content hash of the AST plus bakeable captured constants, so a
-    # cache hit cannot reuse IR that folded a different Python value
-    # (e.g. a process-local address) into a global initializer.
-    from ..build.cache import fingerprint_function_content
-    _content = fingerprint_function_content(fn_ast, user_globals)
-    _ast_content_hash = _content.digest
     fn_attrs = set(attrs) if attrs else set()
 
     from ..call_normalization import native_positional_parameters
@@ -164,11 +165,28 @@ def compile_ast(
             source_code = "# meta-generated: {}".format(func_name)
 
     # Normalize suffixes
+    if autosuffix:
+        from ..autosuffix import automatic_suffix, check_options, definition_key
+
+        with logger.at_node(fn_ast, source=diagnostic_source):
+            check_options(suffix, fn_ast, group_key=group_key)
+            key = definition_key(
+                fn_ast, user_globals, param_type_hints, return_type_hint, fn_attrs,
+                linkage=linkage, visibility=visibility, native_abi=_native_abi)
+        suffix = automatic_suffix(source_file, (key,))
     compile_suffix = normalize_suffix(suffix)
     if group_key is not None and effect_suffix is INHERIT_EFFECT_SUFFIX:
         effect_suffix = group_key[3]
     effect_suffix = resolve_effect_suffix(effect_suffix)
     definition_context = capture_compile_context(effect_suffix)
+
+    inputs = registration_inputs(compile_suffix, func_name, user_globals)
+    # Content hash of the AST plus bakeable captured constants, so a
+    # cache hit cannot reuse IR that folded a different Python value
+    # (e.g. a process-local address) into a global initializer.
+    from ..build.cache import fingerprint_function_content
+    _content = fingerprint_function_content(fn_ast, inputs)
+    _ast_content_hash = _content.digest
 
     # Build mangled name
     actual_func_name = func_name
@@ -214,7 +232,7 @@ def compile_ast(
 
     if group_key is None:
         group_key = (source_file, safe_scope, safe_csuffix, safe_esuffix)
-        identity_parts = (scope_name, suffix, effect_suffix)
+        identity_parts = (scope_name, compile_suffix, effect_suffix)
     else:
         group_source, group_scope, group_csuffix, group_esuffix = group_key
         identity_parts = (group_scope, group_csuffix, group_esuffix)
@@ -283,7 +301,7 @@ def compile_ast(
 
     from ..build.cache import function_registration_identity
     registration_identity = function_registration_identity(
-        func_info, fn_ast, user_globals, _content, output_manager.registration_labels)
+        func_info, fn_ast, inputs, _content, output_manager.registration_labels)
     existing = next((item for item in output_manager.get_group_wrappers(group_key)
                      if item._binding.actual_func_name == actual_func_name), None)
     if existing is not None:
@@ -393,11 +411,16 @@ def compile_ast(
     return wrapper
 
 
+def _generated_globals(fn, user_globals):
+    return {**(user_globals or {}), **(fn.required_globals or {})}
+
+
 def compile_generated(
     fn,
     *,
     user_globals=None,
     suffix=None,
+    autosuffix=False,
     source_file=None,
     group_key=None,
     attrs=None,
@@ -413,6 +436,7 @@ def compile_generated(
         fn: A GeneratedFunction instance.
         user_globals: Symbols needed during compilation.
         suffix: Compile suffix for specialization.
+        autosuffix: Derive a shared suffix from the generated definition(s).
         source_file: Source file for grouping. If None, uses caller's file.
         group_key: Explicit group key (for artifact compilation).
         debug: If True, print the generated Python-like source before compiling.
@@ -427,10 +451,6 @@ def compile_generated(
                 f'compile_generated expects GeneratedFunction, got {type(fn).__name__}',
                 exc_type=TypeError,
             )
-
-    globals_to_use = dict(user_globals) if user_globals else {}
-    if fn.required_globals:
-        globals_to_use.update(fn.required_globals)
 
     # Synthesize source_file from caller if not provided.
     if source_file is None:
@@ -449,8 +469,9 @@ def compile_generated(
         func_def,
         param_types=fn.get_param_type_hints(),
         return_type=fn.get_return_type_hint(),
-        user_globals=globals_to_use,
+        user_globals=_generated_globals(fn, user_globals),
         suffix=suffix,
+        autosuffix=autosuffix,
         attrs=set(fn.attrs or ()) | set(attrs or ()),
         source_file=source_file,
         source_code=fn.debug_source,
@@ -467,6 +488,7 @@ def compile_artifact(
     *,
     user_globals=None,
     suffix=None,
+    autosuffix=False,
     source_file=None,
     attrs=None,
     effect_suffix=INHERIT_EFFECT_SUFFIX,
@@ -482,6 +504,7 @@ def compile_artifact(
         art: A MetaArtifact instance.
         user_globals: Symbols needed during compilation.
         suffix: Compile suffix for specialization.
+        autosuffix: Derive a shared suffix from the generated definition(s).
         source_file: Source file for grouping.
 
     Returns:
@@ -515,6 +538,35 @@ def compile_artifact(
         all_funcs.append(primary)
     elif isinstance(primary, ast.FunctionDef):
         all_funcs.append(primary)
+
+    if autosuffix:
+        from ..autosuffix import automatic_suffix, check_options, definition_key
+        from ..builtin_entities.types import void
+
+        check_options(suffix, origin or SourceLocation.from_frame(sys._getframe(1)))
+        # Compute the group identity before registering any member. Helpers
+        # are internal references, not independent external specializations.
+        keys = []
+        members = set()
+        for fn in all_funcs:
+            if isinstance(fn, GeneratedFunction):
+                syntax = fn.to_func_def()
+                symbols = _generated_globals(fn, globals_to_use)
+                internal = members.difference(fn.required_globals or ())
+                params = fn.get_param_type_hints()
+                result = fn.get_return_type_hint()
+                options = set(fn.attrs or ()) | set(attrs or ())
+            else:
+                syntax, symbols = fn, globals_to_use
+                internal = members
+                params, result, options = {}, None, attrs
+            syntax, symbols = _definition_bindings(syntax, symbols)
+            with logger.at_node(syntax, source=(source_file, 0)):
+                keys.append(definition_key(
+                    syntax, symbols, params, result if result is not None else void,
+                    options, members=internal))
+            members.add(fn.name)
+        suffix = automatic_suffix(os.path.realpath(source_file), tuple(keys))
 
     primary_wrapper = None
     for fn in all_funcs:

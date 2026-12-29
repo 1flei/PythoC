@@ -54,7 +54,8 @@ def analyze_yield_function(func_ast: ast.FunctionDef) -> Optional[YieldAnalyzer]
     return analyzer
 
 
-def _make_yield_placeholder(func, func_ast, callee_globals, effect_suffix=None):
+def create_yield_iterator_wrapper(func, func_ast, callee_globals, *,
+                                  compile_suffix, effect_suffix=None):
     """Create a yield placeholder with explicit callee globals."""
     from ..call_normalization import inline_parameter_defaults, lower_inline_signature
 
@@ -84,6 +85,7 @@ def _make_yield_placeholder(func, func_ast, callee_globals, effect_suffix=None):
     placeholder_wrapper._yield_source_ast = source_ast
     placeholder_wrapper._yield_func_obj = func
     placeholder_wrapper._yield_callee_globals = dict(callee_globals or {})
+    placeholder_wrapper._compile_suffix = compile_suffix
     placeholder_wrapper._effect_suffix = effect_suffix
     if effect_suffix:
         placeholder_wrapper._mangled_name = f"{func.__name__}_{effect_suffix}"
@@ -126,25 +128,11 @@ def specialize_yield_wrapper(placeholder, suffix, effect_overrides):
                 value, suffix=suffix, effect_overrides=effect_overrides)
         return None
 
-    specialized_placeholder = _make_yield_placeholder(
+    specialized_placeholder = create_yield_iterator_wrapper(
         placeholder._yield_func_obj, placeholder._yield_source_ast,
-        placeholder._yield_callee_globals, effect_suffix=suffix)
+        placeholder._yield_callee_globals, compile_suffix=placeholder._compile_suffix,
+        effect_suffix=suffix)
     _bind_effect_globals(specialized_placeholder._original_ast,
                          specialized_placeholder._yield_callee_globals, resolve, {})
     cache[suffix] = specialized_placeholder
     return specialized_placeholder
-
-
-def create_yield_iterator_wrapper(func, func_ast, analyzer, user_globals, source_file, registry):
-    """
-    Create iterator wrapper that triggers inline expansion at call sites
-    
-    This creates a placeholder that will force inlining - yield functions
-    MUST be inlined and cannot be called at runtime.
-    
-    The placeholder contains metadata (_yield_inline_info) that triggers
-    yield inlining in the AST visitor when used in a for loop.
-    """
-    return _make_yield_placeholder(func, func_ast, user_globals)
-
-

@@ -23,6 +23,32 @@ class NormalizedSuffix(str):
                             if key[0] == 'str' and left.get(key) != right.get(key)))
 
 
+class AutomaticSuffix(NormalizedSuffix):
+    """Use the same lexical inputs for specialization and registration."""
+
+    def __new__(cls, value, identity):
+        result = super().__new__(cls, value, identity)
+        _, _, definitions = identity
+        # Registration must see the same stable values as the suffix. Reading
+        # raw containers again could introduce opaque, process-local atoms.
+        result.inputs = {
+            item.name: {name: json.dumps(key, separators=(',', ':'))
+                        for name, key in item.bindings}
+            for item in definitions
+        }
+        return result
+
+
+def registration_inputs(suffix, name, symbols):
+    if isinstance(suffix, AutomaticSuffix) and name in suffix.inputs:
+        return suffix.inputs[name]
+    return symbols
+
+
+class AutomaticEffectSuffix(NormalizedSuffix):
+    """The full identity already describes the selected providers."""
+
+
 _SYMBOL_SAFE_RE = re.compile(r'[^0-9A-Za-z_]+')
 _UNDERSCORE_RE = re.compile(r'_+')
 

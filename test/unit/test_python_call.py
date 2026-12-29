@@ -1,11 +1,30 @@
-"""Deferred Python callables preserve state until runtime creation succeeds."""
+"""CPython call signatures and deferred callable initialization."""
 
-from types import SimpleNamespace
+import sys
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from pythoc.python_call import _DeferredCallable
+
+
+class TestPythonCallABI(unittest.TestCase):
+    def test_positional_call_uses_an_exported_symbol(self):
+        import ctypes
+        from pythoc.cpy_api import _call_positional
+
+        expected = ('PyObject_Vectorcall' if sys.version_info >= (3, 11)
+                    else 'PyObject_VectorcallDict')
+        self.assertEqual(_call_positional.c_name, expected)
+        self.assertTrue(callable(ctypes.pythonapi[_call_positional.c_name]))
+
+    def test_long_byte_array_exception_argument(self):
+        from pythoc.cpy_api import _PYLONG_EXCEPTION_ARGS, _PyLong_AsByteArray
+
+        expected = (1,) if sys.version_info >= (3, 13) else ()
+        self.assertEqual(_PYLONG_EXCEPTION_ARGS, expected)
+        self.assertEqual(len(_PyLong_AsByteArray.param_types), 5 + len(expected))
 
 
 class TestDeferredCallable(unittest.TestCase):

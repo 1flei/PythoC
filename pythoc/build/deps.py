@@ -524,10 +524,11 @@ class DependencyTracker:
                     return cached[1]
 
             with open(deps_file, 'r') as f:
-                stamp = _file_stamp(os.fstat(f.fileno()))
                 data = json.load(f)
-                if _file_stamp(os.fstat(f.fileno())) != stamp:
-                    return None
+            # Compare the same path before and after reading. This catches
+            # replacements and avoids mixing stat and fstat ctime on Windows.
+            if _file_stamp(os.stat(deps_file)) != stamp:
+                return None
 
             if data.get('version') != DEPS_VERSION:
                 logger.debug(
