@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798546661260,
+  "lastUpdate": 1798620610516,
   "repoUrl": "https://github.com/1flei/PythoC",
   "entries": {
     "PythoC Performance": [
@@ -4074,6 +4074,40 @@ window.BENCHMARK_DATA = {
           {
             "name": "compile_speed",
             "value": 3.123,
+            "unit": "seconds/test"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "committer": {
+            "email": "yfleiii@gmail.com",
+            "name": "1flei",
+            "username": "1flei"
+          },
+          "distinct": true,
+          "id": "dda5bd7fc907323e5356d9b250e9df4ed567d664",
+          "message": "Update publish workflow",
+          "timestamp": "2026-12-30T16:37:01+08:00",
+          "tree_id": "c5c4b89a166907d1b3473f6014fbd22ea700ef73",
+          "url": "https://github.com/1flei/PythoC/commit/dda5bd7fc907323e5356d9b250e9df4ed567d664"
+        },
+        "date": 1798620609796,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "binary_tree",
+            "value": 1.16,
+            "unit": "PC/C ratio"
+          },
+          {
+            "name": "compile_speed",
+            "value": 2.642,
             "unit": "seconds/test"
           }
         ]
